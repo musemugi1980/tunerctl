@@ -16,10 +16,25 @@ CLI ツール。特定の機種・IP に特化していない。
   トランスコード設定、EPG スキャン、最終チャンネル
 - Pixela 録画予約サービスがある機器：録画予約一覧、録画状態
 
-確認済みの実機：SB-TV06-WRIP（POE-BR310L-SB1、FW 1.0.2 r1）。
-APK 内の機種名からは PIX-BR310L / 310W / 320 / 321、
-POE-BR100-YB1 / POE-BR310L-SB1 / SB2 も同じ系列とみられる
-（未検証。サービス一覧が同じなら動くはず）。
+## 対応機種
+
+もともとのアプリ「エリアフリーTV Plus」(areafree_tvplus 1.0.11.13) が
+対象としていた機種。tunerctl はサービス一覧で判定するので、下表の機種で
+なくても X_AirTunerControl を持つ機器なら動く可能性がある。
+
+| 機種 | ブランド | 備考 | 根拠 |
+|---|---|---|---|
+| PIX-BR310L | ピクセラ | | APK 内の機種名テーブル |
+| PIX-BR310W | ピクセラ | APK 内にファームウェア配布 URL (pix_br310w) あり | APK 内の機種名テーブル |
+| PIX-BR320 | ピクセラ | Windows 8 向け、2012-10 発売 | APK 内＋Web |
+| PIX-BR321 | ピクセラ | Android 向け、2012-12 発売 | APK 内＋Web |
+| PIX-BR310L-DV | ピクセラ | ネイティブライブラリにのみ登場 | ネイティブ lib のみ |
+| POE-BR100-YB1 | OEM | Y!mobile 系と推測、未確認 | APK 内の機種名テーブル |
+| POE-BR310L-SB1 | SoftBank SELECTION | = SB-TV06-WRIP | 実機確認済み (FW 1.0.2 r1) |
+| POE-BR310L-SB2 | SoftBank SELECTION | | APK 内の機種名テーブル |
+
+実機で確認済みなのは POE-BR310L-SB1 のみ。その他は APK の解析結果で、
+サービス構成が同じなら tunerctl でも動くはずだが未検証。
 
 ## 使い方
 
