@@ -29,7 +29,7 @@ CLI ツール。特定の機種・IP に特化していない。
 | PIX-BR320 | ピクセラ | Windows 8 向け、2012-10 発売 | APK 内＋Web |
 | PIX-BR321 | ピクセラ | Android 向け、2012-12 発売 | APK 内＋Web |
 | PIX-BR310L-DV | ピクセラ | ネイティブライブラリにのみ登場 | ネイティブ lib のみ |
-| POE-BR100-YB1 | OEM | Y!mobile 系と推測、未確認 | APK 内の機種名テーブル |
+| POE-BR100-YB1 | OEM | 製品型番は BMMPX1301 | APK 内の機種名テーブル＋ユーザー確認 (2026-12-04) |
 | POE-BR310L-SB1 | SoftBank SELECTION | = SB-TV06-WRIP。正式名称「SoftBank SELECTION エリアフリー録画対応デジタルTVチューナー Plus」 | 実機確認済み (FW 1.0.2 r1) |
 | POE-BR310L-SB2 | SoftBank SELECTION | | APK 内の機種名テーブル |
 
