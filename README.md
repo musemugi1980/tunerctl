@@ -82,6 +82,17 @@ python3 tunerctl.py epg-scan --wave tb --confirm
 - 読み取り系（status / channels / signal の参照部分）はペアリング不要で
   動くことを実機で確認済み。書き込み系は上記の通り確認つきで実行する。
 
+## EPG 調査ツール（epg_probe.py / epg_decode.py）
+
+チューナーの `/epg/<wave>/0x<networkID>` が返す番組表データの調査用。
+
+- `epg_probe.py` — ContentDirectory のツリー表示と EPG 本体の取得。
+- `epg_decode.py` — 取得した EPG 本体（XOR チェーンで難読化された
+  独自形式）をデコードして番組表として表示する。タイトルと説明文の
+  分離、ARIB STD-B24 方言（行切替・英数字ラン・括弧グループ）の
+  デコードに対応。形式の詳細はファイル冒頭の docstring に記載。
+  実機の DIDL とバイト単位で一致することを確認済み。
+
 ## 既知の制限
 
 - ライブ視聴は未対応。配信 URL は DTCP-IP 保護（ペアリング＋DRM）が
