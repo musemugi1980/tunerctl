@@ -510,16 +510,17 @@ def find_detail_records(p, service=None):
         # Text starts after jpn\0 + 3 zero bytes + the 2 length
         # bytes (title_len, desc_len). Some broadcasters' records
         # carry an extended header there: 40 03, then an 8-byte
-        # field, then the 2 length bytes — the text starts 10
-        # bytes later for those. The field's content varies by
-        # station (01 00 .., all zeros, zeros with a trailing
-        # 'jpn', a 01 in the middle); only its shape is stable.
+        # per-record field, then the 2 length bytes — the text
+        # starts 10 bytes later for those. The field's content
+        # is not a fixed pattern (01 00 .., all zeros, a second
+        # 'jpn', event-id-like values); the 40 03 marker alone
+        # decides. (A plain record whose lengths happened to be
+        # (0x40, 0x03) would be misread, but no such record
+        # exists in the six captured station files, and every
+        # 40 03 record decodes coherently as extended.)
         t = j + 9
         if blob[j + 7:j + 9] == b"\x40\x03":
-            field = blob[j + 9:j + 17]
-            if (all(b in (0, 1) for b in field)
-                    or field[5:8] == b"jpn"):
-                t = j + 19
+            t = j + 19
         title_len, desc_len = blob[t - 2], blob[t - 1]
         g = genre_at(p, i, bound)
         if t + title_len + desc_len <= len(blob):
