@@ -64,8 +64,9 @@ Format (reverse-engineered 2026-12-06 from a real SB-TV06-WRIP):
     records in a thousand, e.g. particles read as デ/ノ). No
     deterministic rule separates those from genuine katakana —
     the row simply persists until ESC } / ESC | / SO / SI.
-    A few trailing bytes of each record are not text (an unidentified
-    trailer); the decoder trims the common cases.
+    The record trailer is identified: a 7-byte field holding the
+    ARIB genre slots (see genre_at), FF-filled, then 01 02 01 00.
+    The text decoder trims the genre bytes that trail the text.
 
 Usage:
   python3 epg_decode.py probe_epg_body.bin [--out probe_epg_plain.bin]
@@ -261,9 +262,48 @@ def find_detail_records(p, service=None):
         if j < 0:
             continue
         # text starts after jpn\0 + 3 zero bytes + 2 unidentified bytes
-        recs.append((start, dur, svc, ev, blob[j + 9:]))
+        recs.append((start, dur, svc, ev, blob[j + 9:], genre_at(p, i)))
     recs.sort(key=lambda r: (r[2], r[0]))
     return recs
+
+
+# ARIB content nibbles, level 1 (the names match the DIDL upnp:genre).
+GENRE_L1 = {0x0: "ニュース／報道", 0x1: "スポーツ", 0x2: "情報／ワイドショー",
+            0x3: "ドラマ", 0x4: "音楽", 0x5: "バラエティ", 0x6: "映画",
+            0x7: "アニメ／特撮", 0x8: "ドキュメンタリー／教養",
+            0x9: "劇場／公演", 0xA: "趣味／教育", 0xB: "福祉",
+            0xE: "拡張", 0xF: "その他"}
+
+
+def genre_at(p, i):
+    """Genre slots (g1, g2, g3) of the record at offset i, or None.
+
+    The record trailer is a 7-byte field right before the closing
+    01 02 01 00: the ARIB genre slots as a little-endian u24
+    (g3, g2, g1), FF-filled to 7 bytes. Each slot is
+    (level-1 << 4) | level-2; 0xFF is an empty slot. The last
+    slot (g3) is the primary genre — the one the DIDL exposes as
+    upnp:genre, with at:genreCode = count<<24 | g1<<16 | g2<<8 | g3.
+    """
+    run = p.find(b"\xff\xff\xff", i)
+    if run < 0:
+        return None
+    pad = 0
+    while run + pad < len(p) and p[run + pad] == 0xFF:
+        pad += 1
+    if pad < 3 or p[run + pad:run + pad + 4] != b"\x01\x02\x01\x00":
+        return None
+    field = p[run + pad - 7:run + pad]
+    if len(field) < 7:
+        return None
+    return (field[2], field[1], field[0])
+
+
+def genre_name(genre):
+    """Primary genre name (DIDL style) for a genre_at() result."""
+    if not genre or genre[2] == 0xFF:
+        return "未定義"
+    return GENRE_L1.get(genre[2] >> 4, "未定義")
 
 
 def main():
@@ -287,10 +327,11 @@ def main():
     recs = find_detail_records(p, svc)
     print(f"== detail records: {len(recs)} "
           f"(service {'0x%04x' % svc if svc else 'all'}) ==")
-    for start, dur, svc_id, ev, text in recs[:a.limit]:
+    for start, dur, svc_id, ev, text, genre in recs[:a.limit]:
         title_b, desc_b = split_title_desc(text)
         print(f"  {fmt_time(start)} +{dur // 60:3}min "
-              f"svc=0x{svc_id:04x} ev=0x{ev:04x}  {decode_b24(title_b)}")
+              f"svc=0x{svc_id:04x} ev=0x{ev:04x} [{genre_name(genre)}]  "
+              f"{decode_b24(title_b)}")
         if desc_b:
             print(f"      {decode_b24(desc_b)[:90]}")
     return 0
