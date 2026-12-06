@@ -48,9 +48,13 @@ Format (reverse-engineered 2026-12-06 from a real SB-TV06-WRIP):
         SI (0x0f), at a punctuation single (below), or when a kanji
         pair plainly resumes (the encoder often omits SI). SO and
         SI also reset the GR row to the hiragana default.
-      - Four GR bytes are punctuation in every row: FA=。, FB=『,
-        FC=』, FD=、. (『/』 also occur as GL pairs 21 58 / 21 59.)
-      - 0x20 is a fullwidth space.
+      - Five GR bytes are punctuation in every row: FA=。, FB=『,
+        FC=』, FD=、, FE=・. (『/』 also occur as GL pairs
+        21 58 / 21 59.)
+      - 0x20 is a fullwidth space; it also ends a katakana run
+        (the row falls back to hiragana), except inside a row-3
+        group. A row-3 group likewise ends at the first GR single
+        that is not a digit, uppercase letter or parenthesis.
     A few trailing bytes of each record are not text (an unidentified
     trailer); the decoder trims the common cases.
 
@@ -67,7 +71,12 @@ import sys
 JST = datetime.timezone(datetime.timedelta(hours=9))
 
 # GR bytes that are punctuation regardless of the current row.
-SPECIAL = {0xFA: "。", 0xFB: "『", 0xFC: "』", 0xFD: "、"}
+SPECIAL = {0xFA: "。", 0xFB: "『", 0xFC: "』", 0xFD: "、", 0xFE: "・"}
+
+# Bytes that keep an ESC ~ (row-3) group going: fullwidth digits,
+# uppercase letters and the two parentheses. Any other GR single
+# ends the group and is read in the hiragana row.
+G3_OK = set(range(0xB0, 0xBA)) | set(range(0xC1, 0xDB)) | {0xA8, 0xA9}
 
 
 def dechain(d):
@@ -131,6 +140,8 @@ def decode_b24(b):
             continue
         if c == 0x20:
             out.append("　")
+            if not in_g3:  # a space ends a katakana run
+                row = 4
             i += 1
             continue
         if 0x21 <= c <= 0x7E:  # GL range
@@ -162,14 +173,24 @@ def decode_b24(b):
                 single = False  # punctuation ends an alphanumeric run
                 out.append(SPECIAL[c])
             elif row == 3:
-                out.append(chr(c - 0xA0 + 0x20 + 0xFEE0))
-                if in_g3:
-                    if c == 0xA8:    # （
-                        g3_depth += 1
-                    elif c == 0xA9:  # ）
-                        g3_depth -= 1
-                        if g3_depth <= 0:
-                            in_g3, row = False, 4
+                if in_g3 and c not in G3_OK:
+                    # Not a digit/letter/paren: the group is over and
+                    # this byte is an ordinary hiragana-row single
+                    # (e.g. a group that was just "１分ＰＲ").
+                    in_g3, row = False, 4
+                    try:
+                        out.append(bytes([0xA4, c]).decode("euc_jp"))
+                    except Exception:
+                        out.append("?")
+                else:
+                    out.append(chr(c - 0xA0 + 0x20 + 0xFEE0))
+                    if in_g3:
+                        if c == 0xA8:    # （
+                            g3_depth += 1
+                        elif c == 0xA9:  # ）
+                            g3_depth -= 1
+                            if g3_depth <= 0:
+                                in_g3, row = False, 4
             else:
                 try:
                     out.append(bytes([0xA0 + row, c]).decode("euc_jp"))
