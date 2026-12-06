@@ -404,8 +404,7 @@ def parse_didl(didl_xml):
     return out
 
 
-def cmd_recordings(cli, a):
-    cli.require(SVC_CDS, "recordings browsing (ContentDirectory)")
+def recordings_container(cli):
     oid = "20"
     try:
         for k in cli.browse("0")["children"]:
@@ -414,6 +413,20 @@ def cmd_recordings(cli, a):
                 break
     except TunerError:
         pass
+    return oid
+
+
+def find_recording(cli, object_id):
+    oid = recordings_container(cli)
+    for it in cli.browse(oid, count=0)["children"]:
+        if it["id"] == str(object_id):
+            return it
+    raise TunerError(f"recording {object_id} not found in container {oid}")
+
+
+def cmd_recordings(cli, a):
+    cli.require(SVC_CDS, "recordings browsing (ContentDirectory)")
+    oid = recordings_container(cli)
     page = cli.browse(oid, start=a.start, count=a.count)
     total = page["meta"].get("TotalMatches")
     if a.json:
@@ -751,6 +764,73 @@ def cmd_conflicts(cli, a):
     return 0
 
 
+def cmd_fetch_recording(cli, a):
+    """Probe what an unpaired GET on a recording's res URL returns."""
+    import urllib.request
+    cli.require(SVC_CDS, "recordings browsing (ContentDirectory)")
+    it = find_recording(cli, a.id)
+    url = it.get("res")
+    if not url:
+        print("error: the item has no res URL", file=sys.stderr)
+        return 1
+    print(f"title: {it['title']}")
+    print(f"GET {url}")
+    req = urllib.request.Request(url, headers={"User-Agent": "tunerctl"})
+    try:
+        with urllib.request.urlopen(req, timeout=a.timeout) as r:
+            head = r.read(a.bytes)
+            print(f"status: {r.status}")
+            for k in ("Content-Type", "Content-Length", "Server"):
+                if r.headers.get(k):
+                    print(f"{k}: {r.headers.get(k)}")
+    except urllib.error.HTTPError as e:
+        head = e.read(a.bytes)
+        print(f"status: {e.code} {e.reason}")
+    except Exception as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    with open(a.out, "wb") as f:
+        f.write(head)
+    print(f"first {len(head)} bytes -> {a.out}")
+    print(f"head hex: {head[:32].hex(' ')}")
+    if head[:1] == b"\x47":
+        print("starts with 0x47: looks like a plain TS sync byte")
+    return 0
+
+
+def cmd_delete_recording(cli, a):
+    """CDS DestroyObject. Without --confirm this only probes the
+    action with a nonexistent ID (deletes nothing): 'Invalid Action'
+    means the firmware does not implement it; a 'no such object'
+    error means it does."""
+    cli.require(SVC_CDS, "recording deletion (ContentDirectory)")
+    if not a.confirm:
+        probe_id = "0xffffffff"
+        try:
+            cli.soap(SVC_CDS, "DestroyObject", {"ObjectID": probe_id})
+            print("DestroyObject accepted a bogus ID (unexpected); "
+                  "treating the action as implemented.")
+        except TunerError as e:
+            msg = str(e)
+            if "Invalid Action" in msg:
+                print("DestroyObject: NOT implemented by the firmware "
+                      "(Invalid Action). Recordings cannot be deleted "
+                      "this way.")
+                return 0
+            print(f"DestroyObject probe -> {msg}")
+            print("The action is implemented (it rejected the bogus ID "
+                  "as nonexistent). Re-run with --confirm and a real "
+                  "--id from `recordings` to delete.")
+        return 0
+    it = find_recording(cli, a.id)
+    print(f"deleting: {it['id']}  {it['title']}")
+    cli.soap(SVC_CDS, "DestroyObject", {"ObjectID": str(a.id)})
+    left = cli.browse(recordings_container(cli), count=0)["children"]
+    gone = all(x["id"] != str(a.id) for x in left)
+    print(f"deleted. still listed: {not gone} (recordings left: {len(left)})")
+    return 0
+
+
 def cmd_epg_scan(cli, a):
     cli.require(SVC_CTRL, "EPG scan (X_AirTunerControl)")
     if not a.confirm:
@@ -892,6 +972,21 @@ def build_parser():
                        help="list conflicting schedules for a schedule")
     s.add_argument("--id", required=True, help="RecordScheduleID")
     s.set_defaults(fn=cmd_conflicts, needs_device=True)
+
+    s = sub.add_parser("fetch-recording", parents=[common],
+                       help="probe an unpaired GET on a recording (playback test)")
+    s.add_argument("--id", required=True, help="recording object ID (see `recordings`)")
+    s.add_argument("--bytes", type=int, default=4096)
+    s.add_argument("--out", default="recording_head.bin")
+    s.set_defaults(fn=cmd_fetch_recording, needs_device=True)
+
+    s = sub.add_parser("delete-recording", parents=[common],
+                       help="delete a recording via CDS DestroyObject "
+                            "(no --confirm = capability probe only)")
+    s.add_argument("--id", required=True, help="recording object ID (see `recordings`)")
+    s.add_argument("--confirm", action="store_true",
+                   help="actually delete; without it only the action is probed")
+    s.set_defaults(fn=cmd_delete_recording, needs_device=True)
 
     s = sub.add_parser("epg-scan", parents=[common], help="start an EPG scan (slow)")
     s.add_argument("--wave", default="tb", choices=["tb", "bs", "cs"])
