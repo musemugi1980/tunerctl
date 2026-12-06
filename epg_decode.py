@@ -74,9 +74,15 @@ Format (reverse-engineered 2026-12-06 from a real SB-TV06-WRIP):
         instead of fullwidth ASCII. Without the designation the
         same (0x7a, xx) / (0x7d, xx) byte pairs at segment
         boundaries are attributes, not text (above).
-      - NSZ (0x8a) closes a size-wrapped row-3 group (the
-        commercial encoder wraps such spans in MSZ 0x89 .. NSZ:
-        ESC ~ 89 ..singles.. 8A, then plain text resumes).
+      - MSZ (0x89) / NSZ (0x8a) are size controls only: the
+        commercial encoder wraps alphanumeric spans in them
+        (ESC ~ 89 ..singles.. 8A) but the GR invocation persists
+        past NSZ — a single after the span is still alphanumeric
+        (祭！ after a ２６ span, ev 0x2d7e).
+      - The writer also emits ！ as the bare GR byte 0xA1
+        without switching the GR set; right after a kanji pair
+        it reads as ！, never as the small kana ぁ/ァ
+        (スタート！, 迫る！, …).
       - Other ESC designations (ESC $ xx, ESC ( xx, ESC ) xx such
         as 1b 29 4a) carry no text and are skipped.
       - The kana sets end with punctuation singles: FA=。,
@@ -232,6 +238,7 @@ def decode_b24(b):
     i, n = 0, len(b)
     run_len = 0      # GL alphanumeric chars in a row (run-end rule)
     prev_gr = False  # previous token was a GR single (lone-AD rule)
+    prev_pair = False  # previous token was a kanji pair (A1 rule)
     while i < n:
         c = b[i]
         if c <= 0x20 or c == 0x7F or c == 0xA0 or c == 0xFF:
@@ -240,13 +247,13 @@ def decode_b24(b):
                 out.append("\n")
                 if i < n and b[i] == 0x0A:
                     i += 1
-                run_len, prev_gr = 0, False
+                run_len, prev_gr, prev_pair = 0, False, False
             elif c == 0x0A:
                 out.append("\n")
-                run_len, prev_gr = 0, False
+                run_len, prev_gr, prev_pair = 0, False, False
             elif c in (0x20, 0xA0):
                 out.append("\u3000")
-                run_len, prev_gr = 0, False
+                run_len, prev_gr, prev_pair = 0, False, False
             elif c == 0x0E:      # LS1: GL := G1
                 gl, run_len = 1, 0
             elif c == 0x0F:      # LS0: GL := G0
@@ -305,11 +312,11 @@ def decode_b24(b):
                     i += 1
                 i += 1
                 continue
-            if c == 0x8A and g[gr] == "alnum":
-                # NSZ closes a size-wrapped alphanumeric GR span
-                # (the commercial encoder wraps such spans in
-                # MSZ 0x89 .. NSZ 0x8a).
-                gr = 2
+            # MSZ (0x89) / NSZ (0x8a) are size controls only:
+            # they wrap alphanumeric spans (89 ..singles.. 8a)
+            # but do not change the GR invocation — singles
+            # after the span are still alphanumeric until a
+            # locking shift (e.g. 祭！ after a ２６ span).
             params = _C1_PARAMS.get(c, 0)
             if c in (0x90, 0x92) and i < n and b[i] == 0x20:
                 params = 2
@@ -325,6 +332,7 @@ def decode_b24(b):
             second = (b[i + 1] & 0x7F) if i + 1 < n else 0
             i += 2
             run_len, prev_gr = 0, False
+            prev_pair = second >= 0x21
             if second < 0x21 or kind == "blank2":
                 continue
             out.append(_two_byte((first << 8) | second, kind))
@@ -335,7 +343,16 @@ def decode_b24(b):
             continue
         if kind == "blank":
             i += 1
-            run_len, prev_gr = 0, False
+            run_len, prev_gr, prev_pair = 0, False, False
+            continue
+        if (c == 0xA1 and prev_pair
+                and kind in ("hiragana", "katakana")):
+            # The writer emits ！ as the GR byte 0xA1 without
+            # switching the GR set; right after a kanji pair the
+            # kana reading (ぁ/ァ) is never intended.
+            out.append("\uFF01")
+            prev_gr, prev_pair, run_len = True, False, 0
+            i += 1
             continue
         if (c <= 0x7E and area == gl and not via_single
                 and kind == "alnum"):
@@ -356,6 +373,7 @@ def decode_b24(b):
             out.append(_one_byte(first, kind))
             run_len += 1
             prev_gr = False
+            prev_pair = False
             i += 1
             continue
         if (c == 0xAD and kind == "alnum" and not prev_gr
@@ -366,10 +384,12 @@ def decode_b24(b):
             out.append("\u3044")
             gr = 2
             prev_gr = False
+            prev_pair = False
             i += 1
             continue
         out.append(_one_byte(first, kind))
         prev_gr = c >= 0xA1
+        prev_pair = False
         run_len = 0
         i += 1
     s = "".join(out)
