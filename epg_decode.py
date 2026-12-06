@@ -13,8 +13,9 @@ Format (reverse-engineered 2026-12-06 from a real SB-TV06-WRIP):
       [4:88]  TS index: 7 records x 12 B
               {u8 0, u8 service_count, u16be tsid, u32be base_time, u32 0}
       [88:92] separator: byte 0xBB x4
-      [92:]   per-service index tables (14 B records:
-              {u16 ?, u16be tsid, u16be service_id, u16 0, u32be time}),
+      [92:]   per-service index tables (12 B records:
+              {u16 record_count, u16be tsid, u16be service_id,
+               u16 0, u32be base_time}),
               then a detail section starting with marker 0xCC x4.
   * Detail records (variable length, 0xff-padded):
       {u32be start, u32be duration_sec, u16be service_id,
@@ -24,11 +25,17 @@ Format (reverse-engineered 2026-12-06 from a real SB-TV06-WRIP):
        title + description text, 0xff padding}
     The text starts 9 bytes after the last "jpn\\0" in the record
     (jpn\\0 itself, 3 zero bytes, and 2 unidentified bytes precede it).
-    Title and description are separated by the byte sequence
-    ESC $ ; (1b 24 3b), usually followed by SI (0x0f) and a run of
-    (0x7a, xx) attribute pairs that are not text. Records without
-    that separator carry a single text (title, sometimes with the
-    description simply concatenated by the broadcaster).
+    Some broadcasters (e.g. NTV) insert an extended header after the
+    3 zero bytes instead: 40 03, then 01 00 00 00 00 00 00 00, then
+    the 2 unidentified bytes — the text starts at +19 there.
+    Title and description are separated by ESC $ ; (1b 24 3b) or
+    the 4-byte ESC $ ) ; (1b 24 29 3b), usually followed by SO/SI
+    bytes and a run of (0x7a, xx) / (0x7d, xx) attribute pairs that
+    are not text. The same attribute pairs also appear at other
+    segment boundaries (after SO/SI) and are skipped there too;
+    an SO run holding only attribute pairs is dropped whole.
+    Records without a separator carry a single text (title,
+    sometimes with the description simply concatenated).
     Cross-checked against the live DIDL: event 0x6721 on 0x0400 =
     2026-12-06 10:05 JST, 25 min, NHK総合「明日をまもるナビ」—
     title and description decode byte-exact against the DIDL.
@@ -46,8 +53,13 @@ Format (reverse-engineered 2026-12-06 from a real SB-TV06-WRIP):
       - SO (0x0e) starts a single-byte alphanumeric run (NHK, PR,
         (1), 2026, 30min ...), rendered fullwidth. The run ends at
         SI (0x0f), at a punctuation single (below), or when a kanji
-        pair plainly resumes (the encoder often omits SI). SO and
-        SI also reset the GR row to the hiragana default.
+        pair plainly resumes (the encoder often omits SI): a
+        non-letter byte >= 0x40 followed by a byte <= 0x3F forming
+        a valid pair, or a byte in 0x21-0x24 starting two valid
+        pairs in a row (▽最新 after "ZIP!"). SO and SI also reset
+        the GR row to the hiragana default.
+      - Other ESC designations (ESC $ xx, ESC ( xx, ESC ) xx such
+        as 1b 29 4a) carry no text and are skipped.
       - Five GR bytes are punctuation in every row: FA=。, FB=『,
         FC=』, FD=、, FE=・. (『/』 also occur as GL pairs
         21 58 / 21 59.)
@@ -59,6 +71,13 @@ Format (reverse-engineered 2026-12-06 from a real SB-TV06-WRIP):
         span sometimes ends without a marker (e.g. a span that
         was just "１分ＰＲ", followed by ordinary text). A 0xAD
         inside a run of group singles stays the dash (６０－７０).
+      - Another group-end rule: a katakana-row pair (first byte
+        0x25) met inside a row-3 group outside parentheses ends
+        the group — the writer resumed plain text without closing
+        the span (e.g. "４０代の夢…ラーメン" followed by hiragana
+        singles を/め/て). Hiragana-row pairs (0x24) inside a
+        group are ordinary text and do not end it (Ｊ３ follows
+        them in row 3).
     Known residue: the writer occasionally omits the row reset
     before a hiragana run that follows katakana (a couple of
     records in a thousand, e.g. particles read as デ/ノ). No
@@ -113,12 +132,25 @@ def decode_b24(b):
     in_g3 = False    # inside an ESC ~ group (row 3)
     g3_depth = 0     # parenthesis depth inside the group
     g3_prev = False  # previous token was a GR single of the group
+    boundary = True  # at a segment boundary (start, after ESC/SO/SI):
+                     # (0x7a, xx) / (0x7d, xx) pairs here are attributes
+    run_len = 0      # characters emitted for the current SO run
     while i < len(b):
         c = b[i]
         if c == 0x1B:  # ESC sequences
             n1 = b[i + 1] if i + 1 < len(b) else 0
-            if n1 == 0x24:      # ESC $ ; — designation (title/desc split
-                i += 3          # is handled by split_title_desc)
+            boundary = True
+            if n1 == 0x24:      # ESC $ xx — designation (the title/desc
+                # separator forms are handled by split_title_desc);
+                # ESC $ ) ; is 4 bytes, the rest are 3.
+                if (i + 3 < len(b) and b[i + 2] == 0x29
+                        and b[i + 3] == 0x3B):
+                    i += 4
+                else:
+                    i += 3
+                continue
+            if n1 in (0x28, 0x29):  # ESC ( xx / ESC ) xx — designation
+                i += 3
                 continue
             if n1 == 0x7C:      # ESC | — katakana row
                 row, in_g3 = 5, False
@@ -137,30 +169,61 @@ def decode_b24(b):
         if c == 0x0E:  # SO — alphanumeric run starts; also resets the
             single = True          # GR row to the hiragana default
             row, in_g3 = 4, False
+            boundary = True
+            run_len = 0
             i += 1
             continue
         if c == 0x0F:  # SI — run ends; same row reset
             single = False
             row, in_g3 = 4, False
+            boundary = True
             i += 1
             continue
+        if boundary and c in (0x7A, 0x7D):
+            # Attribute pairs at a segment boundary (after a separator,
+            # SO or SI): a run of (0x7a|0x7d, xx) pairs terminated by
+            # SI / ESC / a GR byte / end of text is not text. A "run"
+            # opened by SO that holds only such pairs is dropped whole.
+            j = i
+            while (j + 1 < len(b) and b[j] in (0x7A, 0x7D)
+                    and 0x21 <= b[j + 1] <= 0x7E):
+                j += 2
+            if j > i and (j >= len(b) or b[j] in (0x0F, 0x1B)
+                    or b[j] >= 0xA1 or b[j] == 0x20):
+                if j < len(b) and b[j] == 0x0F:
+                    j += 1
+                    row = 4
+                single = False
+                i = j
+                continue
+            boundary = False
         if c == 0x20:
             out.append("　")
             g3_prev = False
+            boundary = False
             i += 1
             continue
         if 0x21 <= c <= 0x7E:  # GL range
             if single:
                 # The encoder often omits SI: a non-letter byte >= 0x40
                 # followed by a byte <= 0x3F that forms a valid kanji
-                # pair means the run is over.
+                # pair means the run is over. A byte in 0x21-0x24 that
+                # starts two valid pairs in a row (e.g. ▽最新 after
+                # "ZIP!") also ends the run.
                 if (c >= 0x40 and not (0x41 <= c <= 0x5A)
                         and not (0x61 <= c <= 0x7A)
                         and i + 1 < len(b) and b[i + 1] <= 0x3F
                         and _valid_pair(c, b[i + 1])):
                     single = False
+                elif (0x21 <= c <= 0x24 and run_len >= 1
+                        and i + 3 < len(b)
+                        and _valid_pair(c, b[i + 1])
+                        and _valid_pair(b[i + 2], b[i + 3])):
+                    single = False
                 else:
                     out.append(chr(0xFF01 + c - 0x21))
+                    boundary = False
+                    run_len += 1
                     i += 1
                     continue
             if i + 1 < len(b) and 0x21 <= b[i + 1] <= 0x7E:
@@ -170,12 +233,23 @@ def decode_b24(b):
                 except Exception:
                     out.append("?")
                 g3_prev = False
+                boundary = False
+                if in_g3 and g3_depth == 0 and c == 0x25:
+                    # A katakana-row pair outside parentheses means
+                    # the writer is back to plain text: the row-3
+                    # group is over, following singles are hiragana
+                    # again (e.g. "４０代の夢…ラーメン" + を/め/て).
+                    # Hiragana-row pairs (0x24) do NOT end the group:
+                    # they occur as ordinary text inside it, with
+                    # row-3 singles (Ｊ３) still following.
+                    in_g3, row = False, 4
                 i += 2
                 continue
             g3_prev = False
             i += 1  # lone GL byte: part of the record trailer
             continue
         if c >= 0xA1:  # GR single character
+            boundary = False
             if c in SPECIAL:
                 single = False  # punctuation ends an alphanumeric run
                 out.append(SPECIAL[c])
@@ -215,15 +289,31 @@ def decode_b24(b):
 
 
 def split_title_desc(text):
-    """Split raw text bytes at the ESC $ ; separator, if present."""
-    k = text.find(b"\x1b\x24\x3b")
-    if k < 0:
+    """Split raw text bytes at the title/description separator.
+
+    Two separator forms exist: ESC $ ; (1b 24 3b) and the 4-byte
+    ESC $ ) ; (1b 24 29 3b). After the separator come SO/SI bytes and
+    (0x7a, xx) / (0x7d, xx) attribute pairs — none of them are text.
+    """
+    hits = [(text.find(s), len(s))
+            for s in (b"\x1b\x24\x29\x3b", b"\x1b\x24\x3b")]
+    hits = [(k, n) for k, n in hits if k >= 0]
+    if not hits:
         return text, b""
-    rest = text[k + 3:]
-    if rest[:1] == b"\x0f":
-        rest = rest[1:]
-    while len(rest) >= 2 and rest[0] == 0x7A:  # attribute pairs, not text
-        rest = rest[2:]
+    k, n = min(hits)
+    rest = text[k + n:]
+    # Strip SI bytes and attribute pairs. An SO (0x0e) is left in
+    # place: it opens the alphanumeric run the description starts
+    # with, and decode_b24 needs it (it also drops the attribute
+    # pairs that may follow it).
+    while rest:
+        if rest[0] == 0x0F:
+            rest = rest[1:]
+        elif (len(rest) >= 2 and rest[0] in (0x7A, 0x7D)
+                and 0x21 <= rest[1] <= 0x7E):
+            rest = rest[2:]
+        else:
+            break
     return text[:k], rest
 
 
@@ -261,8 +351,26 @@ def find_detail_records(p, service=None):
         j = blob.rfind(b"jpn\x00")
         if j < 0:
             continue
-        # text starts after jpn\0 + 3 zero bytes + 2 unidentified bytes
-        recs.append((start, dur, svc, ev, blob[j + 9:], genre_at(p, i)))
+        # Text starts after jpn\0 + 3 zero bytes + 2 unidentified bytes.
+        # Some broadcasters' records carry an extended header there:
+        # 40 03, then 01 00 00 00 00 00 00 00, then the 2 bytes — the
+        # text starts 10 bytes later for those.
+        t = j + 9
+        if (blob[j + 7:j + 9] == b"\x40\x03"
+                and blob[j + 9:j + 17] == b"\x01\x00\x00\x00\x00\x00\x00\x00"):
+            t = j + 19
+        # The text ends where the genre trailer field starts (its
+        # non-FF bytes would otherwise decode as stray characters).
+        g = genre_at(p, i)
+        text_end = len(blob)
+        if g is not None:
+            pad = 0
+            while end + pad < len(p) and p[end + pad] == 0xFF:
+                pad += 1
+            fs = (end - i) + pad - 7
+            if t <= fs < text_end:
+                text_end = fs
+        recs.append((start, dur, svc, ev, blob[t:text_end], g))
     recs.sort(key=lambda r: (r[2], r[0]))
     return recs
 
