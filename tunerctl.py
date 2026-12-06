@@ -831,6 +831,21 @@ def cmd_delete_recording(cli, a):
     return 0
 
 
+def cmd_browse(cli, a):
+    """Raw ContentDirectory Browse for debugging a new model."""
+    cli.require(SVC_CDS, "browse (ContentDirectory)")
+    vals = cli.soap(SVC_CDS, "Browse", {
+        "ObjectID": str(a.id), "BrowseFlag": a.flag, "Filter": "*",
+        "StartingIndex": str(a.start), "RequestedCount": str(a.count),
+        "SortCriteria": ""})
+    for k in ("NumberReturned", "TotalMatches", "UpdateID"):
+        if k in vals:
+            print(f"{k}: {vals[k]}")
+    print("--- DIDL ---")
+    print(html.unescape(vals.get("Result", "")))
+    return 0
+
+
 def cmd_epg_scan(cli, a):
     cli.require(SVC_CTRL, "EPG scan (X_AirTunerControl)")
     if not a.confirm:
@@ -987,6 +1002,15 @@ def build_parser():
     s.add_argument("--confirm", action="store_true",
                    help="actually delete; without it only the action is probed")
     s.set_defaults(fn=cmd_delete_recording, needs_device=True)
+
+    s = sub.add_parser("browse", parents=[common],
+                       help="raw ContentDirectory Browse (debugging)")
+    s.add_argument("--id", default="0", help="object/container ID")
+    s.add_argument("--flag", default="BrowseDirectChildren",
+                   choices=["BrowseDirectChildren", "BrowseMetadata"])
+    s.add_argument("--start", type=int, default=0)
+    s.add_argument("--count", type=int, default=0)
+    s.set_defaults(fn=cmd_browse, needs_device=True)
 
     s = sub.add_parser("epg-scan", parents=[common], help="start an EPG scan (slow)")
     s.add_argument("--wave", default="tb", choices=["tb", "bs", "cs"])
