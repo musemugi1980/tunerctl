@@ -27,6 +27,7 @@ Exit codes: 0 ok, 1 tuner/UPnP error, 2 usage error / refused.
 """
 import argparse
 import html
+import re
 import http.client
 import ipaddress
 import json
@@ -365,13 +366,58 @@ def parse_soap(raw):
     return vals, fault
 
 
+def _pick_res(res_list):
+    """Prefer the X-atd1 res (the atDRM stream URL) over DTCP ones."""
+    for attrs, text in res_list:
+        if "X-atd1" in (attrs.get("protocolInfo") or ""):
+            return attrs, text
+    return res_list[0] if res_list else ({}, None)
+
+
+def _parse_didl_regex(didl_xml):
+    """Fallback for firmware whose DIDL is not well-formed XML
+    (e.g. PIX-BR310W fw 1.0.1: raw double quotes inside the
+    protocolInfo attribute value, CONTENTFORMAT="video/...")."""
+    out = []
+    for m in re.finditer(r"<(item|container)\s([^>]*)>(.*?)</\1>",
+                         didl_xml, re.S):
+        attrs, body = m.group(2), m.group(3)
+
+        def attr(name):
+            mm = re.search(name + r'="([^"]*)"', attrs)
+            return mm.group(1) if mm else None
+
+        def field(tag):
+            mm = re.search(r"<(?:" + tag + r")>([^<]*)</", body)
+            return mm.group(1).strip() if mm and mm.group(1).strip() else None
+
+        res_list = []
+        for rm in re.finditer(r"<res\s([^>]*)>([^<]*)</res>", body):
+            ra = dict(re.findall(r'(\w+)="([^"]*)"', rm.group(1)))
+            res_list.append((ra, rm.group(2).strip() or None))
+        res_attrs, res_text = _pick_res(res_list)
+        extra = {}
+        ch = field(r"[\w]+:channelName")
+        if ch:
+            extra["channelName"] = ch
+        out.append({
+            "id": attr("id"), "parentID": attr("parentID"),
+            "title": field(r"[\w]+:title"), "class": field(r"[\w]+:class"),
+            "date": field(r"[\w]+:date"),
+            "description": field(r"[\w]+:description"),
+            "genre": field(r"[\w]+:genre"),
+            "res": res_text, "res_attrs": res_attrs, "extra": extra,
+        })
+    return out
+
+
 def parse_didl(didl_xml):
     if not didl_xml:
         return []
     try:
         root = ET.fromstring(didl_xml)
     except Exception:
-        return []
+        return _parse_didl_regex(didl_xml)
     ns = {"d": "urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/",
           "dc": "http://purl.org/dc/elements/1.1/",
           "upnp": "urn:schemas-upnp-org:metadata-1-0/upnp/"}
@@ -381,6 +427,10 @@ def parse_didl(didl_xml):
             def txt(p):
                 e = el.find(p, ns)
                 return e.text.strip() if e is not None and e.text else None
+            res_list = [(dict(r.attrib),
+                         r.text.strip() if r.text else None)
+                        for r in el.findall("d:res", ns)]
+            res_attrs, res_text = _pick_res(res_list)
             res_el = el.find("d:res", ns)
             extra = {}
             for child in el:
@@ -397,8 +447,8 @@ def parse_didl(didl_xml):
                 "date": txt("dc:date"),
                 "description": txt("dc:description"),
                 "genre": txt("upnp:genre"),
-                "res": res_el.text.strip() if res_el is not None and res_el.text else None,
-                "res_attrs": dict(res_el.attrib) if res_el is not None else {},
+                "res": res_text,
+                "res_attrs": res_attrs,
                 "extra": extra,
             })
     return out
