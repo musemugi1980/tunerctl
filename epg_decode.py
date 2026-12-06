@@ -63,7 +63,9 @@ Format (reverse-engineered 2026-12-06 from a real SB-TV06-WRIP):
         pair plainly resumes (the encoder often omits SI): a
         non-letter byte >= 0x40 followed by a byte <= 0x3F forming
         a valid pair, or a byte in 0x21-0x24 starting two valid
-        pairs in a row (▽最新 after "ZIP!"). SO/SI are GL-side
+        pairs in a row after at least two singles (▽最新 after
+        "ZIP!"; with a single-single run the 0x21 is itself the
+        ！ single, as in "！！Ｈ／／ＰＥ" — TBS クーザ ev 5fa1). SO/SI are GL-side
         shifts: the GR row persists across them (ニュース７'s ス,
         ラーメン after a [字] mark — both verified against the
         official app).
@@ -387,7 +389,7 @@ def decode_b24(b):
                     and _valid_pair(c, b[i + 1])):
                 gl, run_len = 0, 0
                 continue
-            if (0x21 <= c <= 0x24 and run_len >= 1 and i + 3 < n
+            if (0x21 <= c <= 0x24 and run_len >= 2 and i + 3 < n
                     and _valid_pair(c, b[i + 1])
                     and _valid_pair(b[i + 2], b[i + 3])):
                 gl, run_len = 0, 0
