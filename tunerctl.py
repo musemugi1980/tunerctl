@@ -686,16 +686,21 @@ def cmd_signal(cli, a):
     else:
         print("error: give --ch N or --freq-mhz F", file=sys.stderr)
         return 2
+    # X_SetTuning takes the centre frequency in MHz (measured on
+    # the SB-TV06: 557 locks NHK総合 ch27 with Cn 26 / Sig 68;
+    # sending Hz silently fails to tune and the info readback
+    # then shows Cn 0 / Ber 99999).
+    freq_mhz = int(round(freq / 1000000))
     print(f"device: {cli.dev.label}")
-    print(f"tuning {a.wave} {label} ({freq} Hz) ...")
+    print(f"tuning {a.wave} {label} ({freq_mhz} MHz) ...")
     cli.soap(SVC_CTRL, "X_SetTuning",
-             {"BroadcastWave": a.wave, "Frequency": str(freq)})
+             {"BroadcastWave": a.wave, "Frequency": str(freq_mhz)})
     time.sleep(2)
     vals = cli.soap(SVC_CTRL, "X_GetOfdmTunerInfo", {})
     if a.json:
         print(json.dumps(vals, ensure_ascii=False, indent=2))
     else:
-        labels = {"Frequency": "周波数(Hz)", "SignalStrength": "信号強度",
+        labels = {"Frequency": "周波数", "SignalStrength": "信号強度",
                   "Cn": "C/N(dB)", "Ber": "BER", "Agc": "AGC"}
         for k, label in labels.items():
             if k in vals:
