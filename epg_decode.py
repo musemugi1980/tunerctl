@@ -97,13 +97,14 @@ Format (reverse-engineered 2026-12-06 from a real SB-TV06-WRIP):
         span sometimes ends without a marker (e.g. a span that
         was just "１分ＰＲ", followed by ordinary text). A 0xAD
         inside a run of group singles stays the dash (６０－７０).
-      - Another group-end rule: a katakana-row pair (first byte
-        0x25) met inside a row-3 group outside parentheses ends
-        the group — the writer resumed plain text without closing
-        the span (e.g. "４０代の夢…ラーメン" followed by hiragana
-        singles を/め/て). Hiragana-row pairs (0x24) inside a
-        group are ordinary text and do not end it (Ｊ３ follows
-        them in row 3).
+      - Two-byte (GL) characters never change the GR
+        invocation: alphanumeric GR singles stay live across
+        kanji pairs of any row (ＺＥＲＯ…ノーベル賞２０２６,
+        ＡＬＳＯＫ after katakana pairs, ＦＣ東京). A former
+        rule that reset GR on katakana-row (0x25) pairs was
+        removed when the Eテレ capture showed it garbling
+        those spans; no record in the seven captured station
+        files needs it.
     Known residue: the writer occasionally omits the row reset
     before a hiragana run that follows katakana (a couple of
     records in a thousand, e.g. particles read as デ/ノ). No
@@ -355,10 +356,12 @@ def decode_b24(b):
             if second < 0x21 or kind == "blank2":
                 continue
             out.append(_two_byte((first << 8) | second, kind))
-            if g[gr] == "alnum" and first == 0x25:
-                # Dropped-shift compensation: a katakana-row pair
-                # ends an alphanumeric GR span.
-                gr = 2
+            # A two-byte (GL) character never touches the GR
+            # invocation: writers keep alphanumeric GR singles
+            # live across kanji pairs (e.g. ＺＥＲＯ…ノーベル賞
+            # ２０２６). An earlier dialect rule reset GR on
+            # katakana-row pairs, which garbled exactly those
+            # spans (ＡＬＳＯＫ, ＦＣ東京, ２０２６年…).
             continue
         if kind == "blank":
             i += 1
