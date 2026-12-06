@@ -382,14 +382,69 @@ def parse_didl(didl_xml):
                 e = el.find(p, ns)
                 return e.text.strip() if e is not None and e.text else None
             res_el = el.find("d:res", ns)
+            extra = {}
+            for child in el:
+                local = child.tag.split("}")[-1]
+                if local in ("title", "class", "res") or child.text is None:
+                    continue
+                if child.text.strip():
+                    extra[local] = child.text.strip()
             out.append({
                 "id": el.get("id"),
                 "parentID": el.get("parentID"),
                 "title": txt("dc:title"),
                 "class": txt("upnp:class"),
+                "date": txt("dc:date"),
+                "description": txt("dc:description"),
+                "genre": txt("upnp:genre"),
                 "res": res_el.text.strip() if res_el is not None and res_el.text else None,
+                "res_attrs": dict(res_el.attrib) if res_el is not None else {},
+                "extra": extra,
             })
     return out
+
+
+def cmd_recordings(cli, a):
+    cli.require(SVC_CDS, "recordings browsing (ContentDirectory)")
+    oid = "20"
+    try:
+        for k in cli.browse("0")["children"]:
+            if "録画" in (k.get("title") or ""):
+                oid = k["id"]
+                break
+    except TunerError:
+        pass
+    page = cli.browse(oid, start=a.start, count=a.count)
+    total = page["meta"].get("TotalMatches")
+    if a.json:
+        print(json.dumps({"container": oid, "total": total,
+                          "recordings": page["children"]},
+                         ensure_ascii=False, indent=2))
+        return 0
+    print(f"== recordings (container {oid}, total {total}) ==")
+    for it in page["children"]:
+        print(f"  {it['id']}  {it['title']}")
+        bits = []
+        if it.get("date"):
+            bits.append(f"date: {it['date']}")
+        dur = it["res_attrs"].get("duration")
+        if dur:
+            bits.append(f"duration: {dur}")
+        size = it["res_attrs"].get("size")
+        if size and size.isdigit():
+            bits.append(f"size: {int(size) / 1e6:.0f} MB")
+        if it.get("genre"):
+            bits.append(f"genre: {it['genre']}")
+        ch = it["extra"].get("channelName")
+        if ch:
+            bits.append(f"channel: {ch}")
+        if bits:
+            print(f"      {'  '.join(bits)}")
+        if it.get("description"):
+            print(f"      {it['description'][:90]}")
+        if it.get("res"):
+            print(f"      {it['res']}")
+    return 0
 
 
 def freq_hz_for_channel(ch):
@@ -729,6 +784,12 @@ def build_parser():
                        help="last tuned channel per wave")
     s.add_argument("--wave", default="tb", choices=["tb", "bs", "cs"])
     s.set_defaults(fn=cmd_last_channel, needs_device=True)
+
+    s = sub.add_parser("recordings", parents=[common],
+                       help="list recorded programmes (metadata only)")
+    s.add_argument("--start", type=int, default=0)
+    s.add_argument("--count", type=int, default=20)
+    s.set_defaults(fn=cmd_recordings, needs_device=True)
 
     s = sub.add_parser("schedules", parents=[common],
                        help="list recording schedules")
