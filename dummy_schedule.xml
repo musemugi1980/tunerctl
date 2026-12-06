@@ -1,0 +1,17 @@
+<recordScheduleParts>
+<title>ザ！鉄腕！ＤＡＳＨ！！</title>
+<label></label>
+<class>epg</class>
+<desiredPriority>default</desiredPriority>
+<desiredRecordQuality>AVC-HI-RES</desiredRecordQuality>
+<scheduledEventID>0x2d7e</scheduledEventID>
+<scheduledNetworkID>0x7fe2</scheduledNetworkID>
+<scheduledTransportStreamID>0x7fe2</scheduledTransportStreamID>
+<scheduledServiceID>0x0410</scheduledServiceID>
+<arib:objectType>tb</arib:objectType>
+<scheduledStartDateTime>2026-12-06T19:00:00</scheduledStartDateTime>
+<scheduledDuration>3480</scheduledDuration>
+<totalDesiredRecordCount>1</totalDesiredRecordCount>
+<timeMigration>1</timeMigration>
+<repeatDayOfTheWeek>0x00000001</repeatDayOfTheWeek>
+</recordScheduleParts>

@@ -686,6 +686,71 @@ def cmd_record_state(cli, a):
     return 0
 
 
+def cmd_create_schedule(cli, a):
+    cli.require(SVC_SCHED, "create a record schedule (X_ScheduledRecording)")
+    with open(a.file, encoding="utf-8") as f:
+        elements = f.read().strip()
+    # Elements is a string argument: the XML fragment travels
+    # XML-escaped inside the SOAP body (Client.soap inserts
+    # argument values verbatim, so escape here).
+    vals = cli.soap(SVC_SCHED, "X_CreateRecordSchedule",
+                    {"Elements": html.escape(elements)})
+    if a.json:
+        print(json.dumps(vals, ensure_ascii=False, indent=2))
+    else:
+        for k, v in vals.items():
+            print(f"{k}: {v}")
+    return 0
+
+
+def cmd_delete_schedule(cli, a):
+    cli.require(SVC_SCHED, "delete a record schedule (X_ScheduledRecording)")
+    vals = cli.soap(SVC_SCHED, "X_DeleteRecordSchedule",
+                    {"RecordScheduleID": a.id})
+    if a.json:
+        print(json.dumps(vals, ensure_ascii=False, indent=2))
+    else:
+        for k, v in vals.items():
+            print(f"{k}: {v}")
+    return 0
+
+
+def cmd_enable_schedule(cli, a):
+    cli.require(SVC_SCHED, "enable a record schedule (X_ScheduledRecording)")
+    vals = cli.soap(SVC_SCHED, "X_EnableRecordSchedule",
+                    {"RecordScheduleID": a.id})
+    if a.json:
+        print(json.dumps(vals, ensure_ascii=False, indent=2))
+    else:
+        for k, v in vals.items():
+            print(f"{k}: {v}")
+    return 0
+
+
+def cmd_disable_schedule(cli, a):
+    cli.require(SVC_SCHED, "disable a record schedule (X_ScheduledRecording)")
+    vals = cli.soap(SVC_SCHED, "X_DisableRecordSchedule",
+                    {"RecordScheduleID": a.id})
+    if a.json:
+        print(json.dumps(vals, ensure_ascii=False, indent=2))
+    else:
+        for k, v in vals.items():
+            print(f"{k}: {v}")
+    return 0
+
+
+def cmd_conflicts(cli, a):
+    cli.require(SVC_SCHED, "record schedule conflicts (X_ScheduledRecording)")
+    vals = cli.soap(SVC_SCHED, "X_GetRecordScheduleConflicts",
+                    {"RecordScheduleID": a.id})
+    if a.json:
+        print(json.dumps(vals, ensure_ascii=False, indent=2))
+    else:
+        for k, v in vals.items():
+            print(f"{k}: {v}")
+    return 0
+
+
 def cmd_epg_scan(cli, a):
     cli.require(SVC_CTRL, "EPG scan (X_AirTunerControl)")
     if not a.confirm:
@@ -800,6 +865,33 @@ def build_parser():
     s = sub.add_parser("record-state", parents=[common],
                        help="current recording state")
     s.set_defaults(fn=cmd_record_state, needs_device=True)
+
+    s = sub.add_parser("create-schedule", parents=[common],
+                       help="create a recording schedule from an "
+                            "Elements XML file (write)")
+    s.add_argument("--file", required=True,
+                   help="file holding the Elements XML fragment")
+    s.set_defaults(fn=cmd_create_schedule, needs_device=True)
+
+    s = sub.add_parser("delete-schedule", parents=[common],
+                       help="delete a recording schedule (write)")
+    s.add_argument("--id", required=True, help="RecordScheduleID")
+    s.set_defaults(fn=cmd_delete_schedule, needs_device=True)
+
+    s = sub.add_parser("enable-schedule", parents=[common],
+                       help="enable a recording schedule (write)")
+    s.add_argument("--id", required=True, help="RecordScheduleID")
+    s.set_defaults(fn=cmd_enable_schedule, needs_device=True)
+
+    s = sub.add_parser("disable-schedule", parents=[common],
+                       help="disable a recording schedule (write)")
+    s.add_argument("--id", required=True, help="RecordScheduleID")
+    s.set_defaults(fn=cmd_disable_schedule, needs_device=True)
+
+    s = sub.add_parser("conflicts", parents=[common],
+                       help="list conflicting schedules for a schedule")
+    s.add_argument("--id", required=True, help="RecordScheduleID")
+    s.set_defaults(fn=cmd_conflicts, needs_device=True)
 
     s = sub.add_parser("epg-scan", parents=[common], help="start an EPG scan (slow)")
     s.add_argument("--wave", default="tb", choices=["tb", "bs", "cs"])
