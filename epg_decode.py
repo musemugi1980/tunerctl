@@ -147,6 +147,11 @@ def _valid_pair(b1, b2):
         bytes([b1 + 0x80, b2 + 0x80]).decode("euc_jp")
         return True
     except Exception:
+        pass
+    try:
+        bytes([b1 + 0x80, b2 + 0x80]).decode("euc_jis_2004")
+        return True
+    except Exception:
         return False
 
 
@@ -184,6 +189,20 @@ def _two_byte(code, kind):
             return _PLANE1_HIGH[i] if 0 <= i < len(_PLANE1_HIGH) else "?"
         s = _gaiji_text(code)
         return s if s else "?"
+    if kind == "plane1":
+        # JIS X 0213 plane 1: rows 1-84 are the X 0208
+        # repertoire as remapped by X 0213 (EUC-JIS-2004).
+        try:
+            return bytes([b1 + 0x80, b2 + 0x80]).decode("euc_jis_2004")
+        except Exception:
+            return "?"
+    if kind == "plane2":
+        # JIS X 0213 plane 2 (EUC-JIS-2004 with the SS3
+        # prefix byte).
+        try:
+            return bytes([0x8F, b1 + 0x80, b2 + 0x80]).decode("euc_jis_2004")
+        except Exception:
+            return "?"
     if kind != "kanji":
         return "?"
     try:
@@ -490,13 +509,17 @@ def find_detail_records(p, service=None):
             continue
         # Text starts after jpn\0 + 3 zero bytes + the 2 length
         # bytes (title_len, desc_len). Some broadcasters' records
-        # carry an extended header there: 40 03, then
-        # 01 00 00 00 00 00 00 00, then the 2 length bytes — the
-        # text starts 10 bytes later for those.
+        # carry an extended header there: 40 03, then an 8-byte
+        # field, then the 2 length bytes — the text starts 10
+        # bytes later for those. The field's content varies by
+        # station (01 00 .., all zeros, zeros with a trailing
+        # 'jpn', a 01 in the middle); only its shape is stable.
         t = j + 9
-        if (blob[j + 7:j + 9] == b"\x40\x03"
-                and blob[j + 9:j + 17] == b"\x01\x00\x00\x00\x00\x00\x00\x00"):
-            t = j + 19
+        if blob[j + 7:j + 9] == b"\x40\x03":
+            field = blob[j + 9:j + 17]
+            if (all(b in (0, 1) for b in field)
+                    or field[5:8] == b"jpn"):
+                t = j + 19
         title_len, desc_len = blob[t - 2], blob[t - 1]
         g = genre_at(p, i, bound)
         if t + title_len + desc_len <= len(blob):
