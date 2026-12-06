@@ -27,15 +27,22 @@ Format (reverse-engineered 2026-12-06 from a real SB-TV06-WRIP):
     (jpn\\0 itself, 3 zero bytes, and 2 unidentified bytes precede it).
     Some broadcasters (e.g. NTV) insert an extended header after the
     3 zero bytes instead: 40 03, then 01 00 00 00 00 00 00 00, then
-    the 2 unidentified bytes — the text starts at +19 there.
-    Title and description are separated by ESC $ ; (1b 24 3b) or
-    the 4-byte ESC $ ) ; (1b 24 29 3b), usually followed by SO/SI
-    bytes and a run of (0x7a, xx) / (0x7d, xx) attribute pairs that
-    are not text. The same attribute pairs also appear at other
-    segment boundaries (after SO/SI) and are skipped there too;
-    an SO run holding only attribute pairs is dropped whole.
-    Records without a separator carry a single text (title,
-    sometimes with the description simply concatenated).
+    the 2 bytes before the text — the text starts at +19 there.
+    The 2 bytes right before the text are the title and
+    description lengths in bytes: text = title[title_len] +
+    description[desc_len], with title_len + desc_len always
+    equal to the text length (verified on every full record of
+    two captures, NHK and a commercial station). ESC $ ; (1b 24
+    3b) inside the description separates its items; the
+    description side of each item boundary may carry SO/SI bytes
+    and (0x7a, xx) / (0x7d, xx) attribute pairs that are not
+    text. The same attribute pairs also appear at other segment
+    boundaries (after SO/SI) and are skipped there too; an SO
+    run holding only attribute pairs is dropped whole. (An
+    earlier model split at the first ESC $ ; instead: that
+    coincides with the length split on most NHK records but
+    merges the description's first item into the title on
+    commercial-station records.)
     Cross-checked against the live DIDL: event 0x6721 on 0x0400 =
     2026-12-06 10:05 JST, 25 min, NHK総合「明日をまもるナビ」—
     title and description decode byte-exact against the DIDL.
@@ -56,13 +63,26 @@ Format (reverse-engineered 2026-12-06 from a real SB-TV06-WRIP):
         pair plainly resumes (the encoder often omits SI): a
         non-letter byte >= 0x40 followed by a byte <= 0x3F forming
         a valid pair, or a byte in 0x21-0x24 starting two valid
-        pairs in a row (▽最新 after "ZIP!"). SO and SI also reset
-        the GR row to the hiragana default.
+        pairs in a row (▽最新 after "ZIP!"). SO/SI are GL-side
+        shifts: the GR row persists across them (ニュース７'s ス,
+        ラーメン after a [字] mark — both verified against the
+        official app).
+      - ESC $ ) ; (1b 24 29 3b) designates G1 to the ARIB
+        additional character set for the rest of the text: an SO
+        run under that designation carries two-byte additional
+        characters (the [字] mark, ‼, ㊙, …; see epg_gaiji.py)
+        instead of fullwidth ASCII. Without the designation the
+        same (0x7a, xx) / (0x7d, xx) byte pairs at segment
+        boundaries are attributes, not text (above).
+      - NSZ (0x8a) closes a size-wrapped row-3 group (the
+        commercial encoder wraps such spans in MSZ 0x89 .. NSZ:
+        ESC ~ 89 ..singles.. 8A, then plain text resumes).
       - Other ESC designations (ESC $ xx, ESC ( xx, ESC ) xx such
         as 1b 29 4a) carry no text and are skipped.
-      - Five GR bytes are punctuation in every row: FA=。, FB=『,
-        FC=』, FD=、, FE=・. (『/』 also occur as GL pairs
-        21 58 / 21 59.)
+      - The kana sets end with punctuation singles: FA=。,
+        FB=「, FC=」, FD=、, FE=・ (from the shared B24 tables;
+        an earlier reading of FB/FC as 『/』 was not confirmed
+        against the DIDL).
       - 0x20 is a fullwidth space.
       - One group-end heuristic: inside a row-3 group, a 0xAD
         single that does not directly follow another group single
@@ -82,7 +102,7 @@ Format (reverse-engineered 2026-12-06 from a real SB-TV06-WRIP):
     before a hiragana run that follows katakana (a couple of
     records in a thousand, e.g. particles read as デ/ノ). No
     deterministic rule separates those from genuine katakana —
-    the row simply persists until ESC } / ESC | / SO / SI.
+    the row simply persists until ESC } / ESC | / a group end.
     The record trailer is identified: a 7-byte field holding the
     ARIB genre slots (see genre_at), FF-filled, then 01 02 01 00.
     The text decoder trims the genre bytes that trail the text.
@@ -97,11 +117,12 @@ import re
 import struct
 import sys
 
+try:
+    from epg_gaiji import GAIJI
+except ImportError:  # pragma: no cover - standalone use
+    GAIJI = {}
+
 JST = datetime.timezone(datetime.timedelta(hours=9))
-
-# GR bytes that are punctuation regardless of the current row.
-SPECIAL = {0xFA: "。", 0xFB: "『", 0xFC: "』", 0xFD: "、", 0xFE: "・"}
-
 
 def dechain(d):
     return bytes(d[i] ^ d[i - 16] for i in range(16, len(d)))
@@ -123,198 +144,287 @@ def _valid_pair(b1, b2):
         return False
 
 
+# --- ARIB STD-B24 character tables -------------------------------
+# Graphic-set tables and the ARIB additional-character (gaiji)
+# tables the torne mobile HB decoder uses. The 1-byte sets are
+# indexed by (code - 0x21). The gaiji map itself is imported
+# from epg_gaiji (same source).
+_HIRAGANA = 'ぁあぃいぅうぇえぉおかがきぎくぐけげこごさざしじすずせぜそぞただちぢっつづてでとどなにぬねのはばぱひびぴふぶぷへべぺほぼぽまみむめもゃやゅゆょよらりるれろゎわゐゑをん\u3000\u3000\u3000ゝゞー。「」、・'
+_KATAKANA = 'ァアィイゥウェエォオカガキギクグケゲコゴサザシジスズセゼソゾタダチヂッツヅテデトドナニヌネノハバパヒビピフブプヘベペホボポマミムメモャヤュユョヨラリルレロヮワヰヱヲンヴヵヶヽヾー。「」、・'
+_ANK = '｡｢｣､･ｦｧｨｩｪｫｬｭｮｯｰｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅﾆﾇﾈﾉﾊﾋﾌﾍﾎﾏﾐﾑﾒﾓﾔﾕﾖﾗﾘﾙﾚﾛﾜﾝﾞﾟ�������������������������������'
+_PLANE1_HIGH = '擄擊擐擷擻攢攩敏敧斝既昀昉昕昞昺昢昤昫昰昱昳曻晈晌𣇄晙晚晡晥晳晷晸暍暑暠暲暻曆曈㬢曛曨曺朓朗朳杦杇杈杻极枓枘枛枻柹柀柗柼栁桒栝栬栱桛桲桵梅梣梥梲棈棐棨棭棰棱棼椊楉𣗄椵楂楗楣楤楨榀﨔榥榭槏㮶㯃槢槩槪槵槶樏樕𣜿樻樾橅橐橖橛橫橳𣝣檉檔檝檞檥櫤櫧㰏欄欛欞欬欵歆歖歠步歧歷殂殩殭殺每毖毗毿氅氐氳汙汜沪汴汶沅沆沘沜泻泆泔泠泫泮𣳾洄洎洮洱洹洿浘浥海涂涇涉涔涪涬涿淄淖淚淛淝淼渚渴湄湜湞溫溱滁滇滎漐漚漢漪漯漳潑潙潞潡潢潾澈澌澍澔澠澧澶澼濇濊濹濰濵瀅瀆瀨灊灝灞灎灤灵炅炤炫炷烔烘烤焏焫焞焠焮焰煆煇煑煮煒煜煠煨凞熅熇熒燁熺燄燾爀爕牕牖㸿犍犛犾狀狻𤟱猧猨猪獐獦獼玕玟玠玢玦玫珉珏珖珙珣珩琇琊琚琛琢琦琨琪琫琬琮琯琰瑄瑆瑇瑋瑗瑢瑫瑭璆璇璉璘璜璟璣璐璦璨璩璵璿瓈瓉瓚瓿甁甗甯畯畹疒㽲痎痤瘀瘂瘈瘕瘖瘙瘞瘭瘵癃癋癤癥癭癯癱皁皛皝皞皦皪皶盅盌盎盔盦盱盼眊眙眴眶睆睍睎睜睟睢睺瞀瞔瞪矠砭𥒎硃硎硏硑硨确碑碰𥔎碭磤磲礀磷礜礮礱礴社祉祅祆祈祐祖祜祝神祥祹禍禎福禘禱禸秈秊𥝱秔秞秫秭稃穀稹穝穭突窅窠𥧄窳窻竎竫竽笒笭笻筇筎筠筭筯筲箞節篗篙簁簱簞簠簳簶䉤𥶡籙籭籹粏粔粠粼糕糙糝紇紈紓紝紣紱絁絈絓絜絺綃綋綠綦緂緌緖緣練縨縈縑縕繁繇繒繡纊纍罇署羑羗羿翎翛翟翬翮翺者耔耦耵耷耼胊胗胠胳脘腊腠腧腨腭膻臊臏臗臭䑓䑛艠艴𦫿芎芡芣芤芩芮芷芾芿苆苕苽苾茀茁荢茢茭茺荃荇荑荕荽莆莒莘莧莩莿菀菇菏菑菡菪萁萆萊著葈葟葰葳蒅蒞蒯蒴蒺蓀蓂𦹀蔲蔞蔣蔯蕙蕤﨟薭蕺薌薏薢薰藋藎藭蘒藿蘄蘅蘐𧃴蘘蘩蘸虗虛虜虢䖝虬虵蚘蚸蛺蛼蛽蜋蝱螇螈螬螭螵䗪蟖蟬蠆蠊蠐蠔蠟袘袪裊裎𧚄裵褜褐褘褙褚褧褰褲褹襀覔視觔觥觶訒訕訢訷詇詎詝詡詵詹誧諐諟諴諶諸謁謹譆譔譙譩讝豉豨賓賡賴賸賾贈贒贛趯跎跑跗踠踣踽蹰蹻𨉷軀䡄軺輞輭輶轔𨏍辦辵迤迨迮逈逭逸邈邕邗邙邛邢邳邾郄郅郇郗郝郞郯郴都鄔鄕鄖鄢鄣鄧鄯鄱鄴鄽酈酛醃醞醬醱醼釗釻釤釥釭釱鈇鈐鈸鈹鈺鈼鉀鉃鉏鉸銈鋂鋋鋌鋓鋠鋿錄錟錡錥鍈鍉鍊鍤鍥鍪鍰鎛鎣鎺鏆鏞鏟鐄鏽鐳鑊鑣鑫鑱鑲閎閟閦閩閬閶閽闋闐闓䦰闚闞陘隄隆隝隤隥雒雞難雩雯霳霻靍靎靏靚靮靳鞕鞮鞺韁韉韞韛韴響頊頞頫頰頻顒顓顖顗顙顚類顥顬颺飈飧饘馞騂騃騤騭騮騸驊驎驒骶髁髃髎髖髹鬂鬈鬠䰗鬭魞魹魦魲魵鮄鮊鮏鮞鮧鯁鯎鯥鯸鯽鰀鰣鱁鱏鱐鱓鱣鱥鱷鴝鴞鵃鵇鵒鵣鵰鵼鶊鶖鷀鶬鶼鷗𪆐鷧鸇鸕鹼麞麤麬麯麴麵黃黑鼐鼹齗龐龔龗龢姸屛幷瘦繫'
+# Programme-mark code points -> bracketed label (the marks have
+# no glyph in system fonts; Japanese EPG software writes [字].)
+_MARK_LABELS = {57592: '[HV]', 57593: '[SD]', 57594: '[P]', 57595: '[W]', 57596: '[MV]', 57597: '[手]', 57598: '[字]', 57599: '[双]', 57728: '[デ]', 57729: '[S]', 57730: '[二]', 57731: '[多]', 57732: '[解]', 57733: '[SS]', 57734: '[B]', 57735: '[N]', 57738: '[天]', 57739: '[交]', 57740: '[映]', 57741: '[無]', 57742: '[料]', 57744: '[前]', 57745: '[後]', 57746: '[再]', 57747: '[新]', 57748: '[初]', 57749: '[終]', 57750: '[生]', 57751: '[販]', 57752: '[声]', 57753: '[吹]', 57754: '[PPV]', 57756: '[ほか]', 127306: '[HV]', 127308: '[SD]', 127295: '[P]', 127302: '[W]', 127307: '[MV]', 127504: '[手]', 127505: '[字]', 127506: '[双]', 127507: '[デ]', 127298: '[S]', 127508: '[二]', 127509: '[多]', 127510: '[解]', 127309: '[SS]', 127281: '[B]', 127293: '[N]', 127511: '[天]', 127512: '[交]', 127513: '[映]', 127514: '[無]', 127515: '[料]', 127516: '[前]', 127517: '[後]', 127518: '[再]', 127519: '[新]', 127520: '[初]', 127521: '[終]', 127522: '[生]', 127523: '[販]', 127524: '[声]', 127525: '[吹]', 127310: '[PPV]', 127488: '[ほか]'}
+
+
+def _gaiji_text(code):
+    """ARIB additional character for a pair code, marks labelled."""
+    s = GAIJI.get(code)
+    if s is None:
+        return None
+    return "".join(_MARK_LABELS.get(ord(ch), ch) for ch in s)
+
+
+_TWO_BYTE_KINDS = ("kanji", "plane1", "plane2", "blank2")
+
+
+def _two_byte(code, kind):
+    b1, b2 = code >> 8, code & 0xFF
+    ku = b1 - 0x20
+    if ku >= 85:  # ARIB additional characters live in rows 85+
+        if kind == "plane1":
+            i = (ku - 85) * 94 + (b2 - 0x21)
+            return _PLANE1_HIGH[i] if 0 <= i < len(_PLANE1_HIGH) else "?"
+        s = _gaiji_text(code)
+        return s if s else "?"
+    if kind != "kanji":
+        return "?"
+    try:
+        return bytes([b1 + 0x80, b2 + 0x80]).decode("euc_jp")
+    except Exception:
+        return "?"
+
+
+def _one_byte(code, kind):
+    if kind == "alnum":
+        return chr(code + 0xFEE0)
+    if kind == "hiragana":
+        if 0x74 <= code <= 0x76:  # reserved cells
+            return ""
+        i = code - 0x21
+        return _HIRAGANA[i] if 0 <= i < len(_HIRAGANA) else ""
+    if kind == "katakana":
+        i = code - 0x21
+        return _KATAKANA[i] if 0 <= i < len(_KATAKANA) else ""
+    if kind == "ank":
+        i = code - 0x21
+        if 0 <= i < len(_ANK) and _ANK[i] != "\ufffd":
+            return _ANK[i]
+        return ""
+    return ""  # mosaic / DRCS: no text
+
+
+_CHARSETS = {0x42: "kanji", 0x39: "plane1", 0x3A: "plane2",
+             0x3B: "kanji", 0x4A: "alnum", 0x30: "hiragana",
+             0x31: "katakana", 0x49: "ank", 0x36: "alnum",
+             0x37: "hiragana", 0x38: "katakana", 0x32: "blank",
+             0x33: "blank", 0x34: "blank", 0x35: "blank"}
+_LOCKING = {0x6E: (2, None), 0x6F: (3, None), 0x7E: (None, 1),
+            0x7D: (None, 2), 0x7C: (None, 3)}
+_C0_PARAMS = {0x16: 1, 0x1C: 2}
+_C1_PARAMS = {0x8B: 1, 0x90: 1, 0x91: 1, 0x92: 1, 0x93: 1,
+              0x94: 1, 0x97: 1, 0x98: 1, 0x9D: 2}
+
+
 def decode_b24(b):
-    """Decode the tuner's B24 dialect (see module docstring)."""
+    """Decode ARIB STD-B24 text (see module docstring).
+
+    A faithful B24 state machine (four graphic sets, locking and
+    single shifts, set designations), plus adaptations for this
+    device's writer, which drops some shift bytes (documented in
+    the module docstring).
+    """
+    g = ["kanji", "alnum", "hiragana", "katakana"]
+    gl, gr = 0, 2
+    single = None
     out = []
-    i = 0
-    single = False   # inside a 0x0e alphanumeric run
-    row = 4          # GR row: 4 hiragana, 5 katakana, 3 fullwidth ASCII
-    in_g3 = False    # inside an ESC ~ group (row 3)
-    g3_depth = 0     # parenthesis depth inside the group
-    g3_prev = False  # previous token was a GR single of the group
-    boundary = True  # at a segment boundary (start, after ESC/SO/SI):
-                     # (0x7a, xx) / (0x7d, xx) pairs here are attributes
-    run_len = 0      # characters emitted for the current SO run
-    while i < len(b):
+    i, n = 0, len(b)
+    run_len = 0      # GL alphanumeric chars in a row (run-end rule)
+    prev_gr = False  # previous token was a GR single (lone-AD rule)
+    while i < n:
         c = b[i]
-        if c == 0x1B:  # ESC sequences
-            n1 = b[i + 1] if i + 1 < len(b) else 0
-            boundary = True
-            if n1 == 0x24:      # ESC $ xx — designation (the title/desc
-                # separator forms are handled by split_title_desc);
-                # ESC $ ) ; is 4 bytes, the rest are 3.
-                if (i + 3 < len(b) and b[i + 2] == 0x29
-                        and b[i + 3] == 0x3B):
-                    i += 4
-                else:
-                    i += 3
-                continue
-            if n1 in (0x28, 0x29):  # ESC ( xx / ESC ) xx — designation
-                i += 3
-                continue
-            if n1 == 0x7C:      # ESC | — katakana row
-                row, in_g3 = 5, False
-                i += 2
-                continue
-            if n1 == 0x7E:      # ESC ~ — row-3 group
-                row, in_g3, g3_depth, g3_prev = 3, True, 0, False
-                i += 2
-                continue
-            if n1 == 0x7D:      # ESC } — back to hiragana row
-                row, in_g3 = 4, False
-                i += 2
-                continue
-            i += 2
-            continue
-        if c == 0x0E:  # SO — alphanumeric run starts; also resets the
-            single = True          # GR row to the hiragana default
-            row, in_g3 = 4, False
-            boundary = True
-            run_len = 0
+        if c <= 0x20 or c == 0x7F or c == 0xA0 or c == 0xFF:
             i += 1
-            continue
-        if c == 0x0F:  # SI — run ends; same row reset
-            single = False
-            row, in_g3 = 4, False
-            boundary = True
-            i += 1
-            continue
-        if boundary and c in (0x7A, 0x7D):
-            # Attribute pairs at a segment boundary (after a separator,
-            # SO or SI): a run of (0x7a|0x7d, xx) pairs terminated by
-            # SI / ESC / a GR byte / end of text is not text. A "run"
-            # opened by SO that holds only such pairs is dropped whole.
-            j = i
-            while (j + 1 < len(b) and b[j] in (0x7A, 0x7D)
-                    and 0x21 <= b[j + 1] <= 0x7E):
-                j += 2
-            if j > i and (j >= len(b) or b[j] in (0x0F, 0x1B)
-                    or b[j] >= 0xA1 or b[j] == 0x20):
-                if j < len(b) and b[j] == 0x0F:
-                    j += 1
-                    row = 4
-                single = False
-                i = j
-                continue
-            boundary = False
-        if c == 0x20:
-            out.append("　")
-            g3_prev = False
-            boundary = False
-            i += 1
-            continue
-        if 0x21 <= c <= 0x7E:  # GL range
-            if single:
-                # The encoder often omits SI: a non-letter byte >= 0x40
-                # followed by a byte <= 0x3F that forms a valid kanji
-                # pair means the run is over. A byte in 0x21-0x24 that
-                # starts two valid pairs in a row (e.g. ▽最新 after
-                # "ZIP!") also ends the run.
-                if (c >= 0x40 and not (0x41 <= c <= 0x5A)
-                        and not (0x61 <= c <= 0x7A)
-                        and i + 1 < len(b) and b[i + 1] <= 0x3F
-                        and _valid_pair(c, b[i + 1])):
-                    single = False
-                elif (0x21 <= c <= 0x24 and run_len >= 1
-                        and i + 3 < len(b)
-                        and _valid_pair(c, b[i + 1])
-                        and _valid_pair(b[i + 2], b[i + 3])):
-                    single = False
-                else:
-                    out.append(chr(0xFF01 + c - 0x21))
-                    boundary = False
-                    run_len += 1
+            if c == 0x0D:
+                out.append("\n")
+                if i < n and b[i] == 0x0A:
                     i += 1
-                    continue
-            if i + 1 < len(b) and 0x21 <= b[i + 1] <= 0x7E:
-                try:
-                    out.append(
-                        bytes([c + 0x80, b[i + 1] + 0x80]).decode("euc_jp"))
-                except Exception:
-                    out.append("?")
-                g3_prev = False
-                boundary = False
-                if in_g3 and g3_depth == 0 and c == 0x25:
-                    # A katakana-row pair outside parentheses means
-                    # the writer is back to plain text: the row-3
-                    # group is over, following singles are hiragana
-                    # again (e.g. "４０代の夢…ラーメン" + を/め/て).
-                    # Hiragana-row pairs (0x24) do NOT end the group:
-                    # they occur as ordinary text inside it, with
-                    # row-3 singles (Ｊ３) still following.
-                    in_g3, row = False, 4
-                i += 2
-                continue
-            g3_prev = False
-            i += 1  # lone GL byte: part of the record trailer
-            continue
-        if c >= 0xA1:  # GR single character
-            boundary = False
-            if c in SPECIAL:
-                single = False  # punctuation ends an alphanumeric run
-                out.append(SPECIAL[c])
-                g3_prev = False
-            elif row == 3:
-                if in_g3 and c == 0xAD and not g3_prev:
-                    # A lone 0xAD right after a pair: the alphanumeric
-                    # span is over (it was just "１分ＰＲ") and this
-                    # byte is the hiragana い, not the row-3 dash.
-                    in_g3, row = False, 4
-                    out.append(bytes([0xA4, c]).decode("euc_jp"))
+                run_len, prev_gr = 0, False
+            elif c == 0x0A:
+                out.append("\n")
+                run_len, prev_gr = 0, False
+            elif c in (0x20, 0xA0):
+                out.append("\u3000")
+                run_len, prev_gr = 0, False
+            elif c == 0x0E:      # LS1: GL := G1
+                gl, run_len = 1, 0
+            elif c == 0x0F:      # LS0: GL := G0
+                gl, run_len = 0, 0
+            elif c == 0x19:      # SS2
+                single = 2
+            elif c == 0x1D:      # SS3
+                single = 3
+            elif c == 0x1B:      # ESC
+                if i >= n:
+                    break
+                e = b[i]
+                if e in _LOCKING:
+                    nlg, ngr = _LOCKING[e]
+                    if nlg is not None:
+                        gl = nlg
+                    if ngr is not None:
+                        gr = ngr
+                    if e == 0x7E:
+                        prev_gr = False
+                    i += 1
+                elif e == 0x24:  # ESC $ ...
+                    if i + 1 < n and 0x28 <= b[i + 1] <= 0x2B:
+                        tgt = b[i + 1] - 0x28
+                        if i + 2 < n and b[i + 2] == 0x20:
+                            g[tgt] = "blank2"  # two-byte DRCS
+                        elif i + 2 < n and b[i + 2] in _CHARSETS:
+                            g[tgt] = _CHARSETS[b[i + 2]]
+                        i += 3
+                    else:
+                        if i + 1 < n and b[i + 1] in _CHARSETS:
+                            g[0] = _CHARSETS[b[i + 1]]
+                        i += 2
+                elif 0x28 <= e <= 0x2B:  # ESC ( / ) / * / +
+                    tgt = e - 0x28
+                    if i + 1 < n and b[i + 1] == 0x20:
+                        g[tgt] = "blank"  # one-byte DRCS
+                    elif i + 1 < n and b[i + 1] in _CHARSETS:
+                        g[tgt] = _CHARSETS[b[i + 1]]
+                    i += 2
                 else:
-                    out.append(chr(c - 0xA0 + 0x20 + 0xFEE0))
-                    g3_prev = True
-                    if in_g3:
-                        if c == 0xA8:    # （
-                            g3_depth += 1
-                        elif c == 0xA9:  # ）
-                            g3_depth -= 1
-                            if g3_depth <= 0:
-                                in_g3, row = False, 4
+                    i += 1  # unknown escape: skip one byte
+                run_len = 0
             else:
-                try:
-                    out.append(bytes([0xA0 + row, c]).decode("euc_jp"))
-                except Exception:
-                    out.append("?")
+                i += _C0_PARAMS.get(c, 0)
+            continue
+        if 0x80 <= c <= 0x9F:  # C1 controls
+            i += 1
+            if c == 0x9B:      # CSI: skip to the final byte
+                while i < n and b[i] < 0x40:
+                    i += 1
+                i += 1
+                continue
+            if c == 0x95:      # MACRO: skip to 0x4F
+                while i < n and b[i] != 0x4F:
+                    i += 1
+                i += 1
+                continue
+            if c == 0x8A and g[gr] == "alnum":
+                # NSZ closes a size-wrapped alphanumeric GR span
+                # (the commercial encoder wraps such spans in
+                # MSZ 0x89 .. NSZ 0x8a).
+                gr = 2
+            params = _C1_PARAMS.get(c, 0)
+            if c in (0x90, 0x92) and i < n and b[i] == 0x20:
+                params = 2
+            i += params
+            continue
+        # graphic characters
+        area = single if single is not None else (gr if c >= 0xA1 else gl)
+        via_single = single is not None
+        single = None
+        kind = g[area]
+        first = c & 0x7F
+        if kind in _TWO_BYTE_KINDS:
+            second = (b[i + 1] & 0x7F) if i + 1 < n else 0
+            i += 2
+            run_len, prev_gr = 0, False
+            if second < 0x21 or kind == "blank2":
+                continue
+            out.append(_two_byte((first << 8) | second, kind))
+            if g[gr] == "alnum" and first == 0x25:
+                # Dropped-shift compensation: a katakana-row pair
+                # ends an alphanumeric GR span.
+                gr = 2
+            continue
+        if kind == "blank":
+            i += 1
+            run_len, prev_gr = 0, False
+            continue
+        if (c <= 0x7E and area == gl and not via_single
+                and kind == "alnum"):
+            # Dropped-LS0 compensation: the writer often omits the
+            # shift back to the kanji set, so an alphanumeric GL
+            # run also ends where a kanji pair plainly resumes.
+            if (c >= 0x40 and not (0x41 <= c <= 0x5A)
+                    and not (0x61 <= c <= 0x7A)
+                    and i + 1 < n and b[i + 1] <= 0x3F
+                    and _valid_pair(c, b[i + 1])):
+                gl, run_len = 0, 0
+                continue
+            if (0x21 <= c <= 0x24 and run_len >= 1 and i + 3 < n
+                    and _valid_pair(c, b[i + 1])
+                    and _valid_pair(b[i + 2], b[i + 3])):
+                gl, run_len = 0, 0
+                continue
+            out.append(_one_byte(first, kind))
+            run_len += 1
+            prev_gr = False
             i += 1
             continue
-        i += 1  # other control bytes: skip
+        if (c == 0xAD and kind == "alnum" and not prev_gr
+                and (area == gr or via_single)):
+            # Lone AD right after a pair: the alphanumeric span was
+            # just a label (e.g. "１分ＰＲ") and this byte is the
+            # hiragana い, not the alphanumeric dash.
+            out.append("\u3044")
+            gr = 2
+            prev_gr = False
+            i += 1
+            continue
+        out.append(_one_byte(first, kind))
+        prev_gr = c >= 0xA1
+        run_len = 0
+        i += 1
     s = "".join(out)
     # Trim the record trailer (a few non-text bytes at the end):
     # lone ASCII junk right after a Japanese character, or a stray
     # fullwidth letter/digit right after 。 or ？.
-    s = re.sub(r"(?<=[^\x00-\x7f])[!\"'0-9]{1,3}$", "", s)
-    s = re.sub(r"(?<=[。？！])[\uFF01-\uFF5E]{1,3}$", "", s)
+    s = re.sub(r"(?<=[^\x00-\x7f])[\!\"\'0-9]{1,3}$", "", s)
+    s = re.sub(r"(?<=[\u3002\uFF1F\uFF01])[\uFF01-\uFF5E]{1,3}$", "", s)
     return s
 
 
-def split_title_desc(text):
-    """Split raw text bytes at the title/description separator.
+def _strip_item_head(part):
+    """Strip a description item's non-text head, if it has one.
 
-    Two separator forms exist: ESC $ ; (1b 24 3b) and the 4-byte
-    ESC $ ) ; (1b 24 29 3b). After the separator come SO/SI bytes and
-    (0x7a, xx) / (0x7d, xx) attribute pairs — none of them are text.
+    Item heads look like: SI/SO bytes, one attribute pair (first
+    byte 0x75-0x7E — the same pair, (75 40), heads most items),
+    an optional set designation, and SI/SO bytes again. A head
+    without the attribute pair is left untouched.
     """
-    hits = [(text.find(s), len(s))
-            for s in (b"\x1b\x24\x29\x3b", b"\x1b\x24\x3b")]
-    hits = [(k, n) for k, n in hits if k >= 0]
-    if not hits:
-        return text, b""
-    k, n = min(hits)
-    rest = text[k + n:]
-    # Strip SI bytes and attribute pairs. An SO (0x0e) is left in
-    # place: it opens the alphanumeric run the description starts
-    # with, and decode_b24 needs it (it also drops the attribute
-    # pairs that may follow it).
-    while rest:
-        if rest[0] == 0x0F:
-            rest = rest[1:]
-        elif (len(rest) >= 2 and rest[0] in (0x7A, 0x7D)
-                and 0x21 <= rest[1] <= 0x7E):
-            rest = rest[2:]
-        else:
-            break
-    return text[:k], rest
+    i = 0
+    while i < len(part) and part[i] in (0x0E, 0x0F):
+        i += 1
+    if not (i + 1 < len(part) and 0x75 <= part[i] <= 0x7E
+            and 0x21 <= part[i + 1] <= 0x7E):
+        return part
+    i += 2
+    while (i + 2 < len(part) and part[i] == 0x1B
+            and part[i + 1] == 0x24):
+        i += 4 if 0x28 <= part[i + 2] <= 0x2B else 3
+    while i < len(part) and part[i] in (0x0E, 0x0F):
+        i += 1
+    return part[i:]
+
+
+def split_title_desc(text, title_len=None):
+    """Split raw text bytes into (title, description).
+
+    With the record's title length (the first of the 2 bytes
+    before the text) the split is exact. Without it, fall back
+    to the first ESC $ ; separator — that coincides with the
+    length split on most NHK records.
+
+    ESC $ ; inside the description separates its items; each
+    item's non-text head is stripped (see _strip_item_head).
+    """
+    if title_len is not None:
+        title, desc = text[:title_len], text[title_len:]
+    else:
+        k = text.find(b"\x1b\x24\x3b")
+        if k < 0:
+            return text, b""
+        title, desc = text[:k], text[k + 3:]
+    parts = desc.split(b"\x1b\x24\x3b")
+    desc = b"".join(_strip_item_head(part) for part in parts)
+    return title, desc
 
 
 def parse_ts_index(p):
@@ -332,10 +442,13 @@ def parse_ts_index(p):
 
 
 def find_detail_records(p, service=None):
+    """Full detail records as (start, dur, svc, ev, title_bytes,
+    desc_bytes, genre) tuples, sorted by (service, start)."""
     recs = []
     start_at = p.find(b"\xcc" * 4)
     if start_at < 0:
         return recs
+    heads = []
     for i in range(start_at, len(p) - 24):
         start, dur, svc, ev = struct.unpack(">IIHH", p[i:i + 12])
         if not (0x6B000000 <= start <= 0x6C000000 and 0 < dur <= 43200
@@ -344,6 +457,10 @@ def find_detail_records(p, service=None):
             continue
         if service is not None and svc != service:
             continue
+        heads.append(i)
+    for n, i in enumerate(heads):
+        start, dur, svc, ev = struct.unpack(">IIHH", p[i:i + 12])
+        bound = heads[n + 1] if n + 1 < len(heads) else len(p)
         end = p.find(b"\xff\xff\xff", i)
         if end < 0:
             continue
@@ -351,26 +468,34 @@ def find_detail_records(p, service=None):
         j = blob.rfind(b"jpn\x00")
         if j < 0:
             continue
-        # Text starts after jpn\0 + 3 zero bytes + 2 unidentified bytes.
-        # Some broadcasters' records carry an extended header there:
-        # 40 03, then 01 00 00 00 00 00 00 00, then the 2 bytes — the
+        # Text starts after jpn\0 + 3 zero bytes + the 2 length
+        # bytes (title_len, desc_len). Some broadcasters' records
+        # carry an extended header there: 40 03, then
+        # 01 00 00 00 00 00 00 00, then the 2 length bytes — the
         # text starts 10 bytes later for those.
         t = j + 9
         if (blob[j + 7:j + 9] == b"\x40\x03"
                 and blob[j + 9:j + 17] == b"\x01\x00\x00\x00\x00\x00\x00\x00"):
             t = j + 19
-        # The text ends where the genre trailer field starts (its
-        # non-FF bytes would otherwise decode as stray characters).
-        g = genre_at(p, i)
-        text_end = len(blob)
-        if g is not None:
-            pad = 0
-            while end + pad < len(p) and p[end + pad] == 0xFF:
-                pad += 1
-            fs = (end - i) + pad - 7
-            if t <= fs < text_end:
-                text_end = fs
-        recs.append((start, dur, svc, ev, blob[t:text_end], g))
+        title_len, desc_len = blob[t - 2], blob[t - 1]
+        g = genre_at(p, i, bound)
+        if t + title_len + desc_len <= len(blob):
+            text = blob[t:t + title_len + desc_len]
+            title_b, desc_b = split_title_desc(text, title_len)
+        else:
+            # Lengths do not fit (unmeasured shape): fall back to
+            # the text up to the genre trailer / padding and the
+            # separator split.
+            text_end = len(blob)
+            if g is not None:
+                pad = 0
+                while end + pad < len(p) and p[end + pad] == 0xFF:
+                    pad += 1
+                fs = (end - i) + pad - 7
+                if t <= fs < text_end:
+                    text_end = fs
+            title_b, desc_b = split_title_desc(blob[t:text_end])
+        recs.append((start, dur, svc, ev, title_b, desc_b, g))
     recs.sort(key=lambda r: (r[2], r[0]))
     return recs
 
@@ -383,7 +508,7 @@ GENRE_L1 = {0x0: "ニュース／報道", 0x1: "スポーツ", 0x2: "情報／�
             0xE: "拡張", 0xF: "その他"}
 
 
-def genre_at(p, i):
+def genre_at(p, i, end=None):
     """Genre slots (g1, g2, g3) of the record at offset i, or None.
 
     The record trailer is a 7-byte field right before the closing
@@ -392,13 +517,21 @@ def genre_at(p, i):
     (level-1 << 4) | level-2; 0xFF is an empty slot. The last
     slot (g3) is the primary genre — the one the DIDL exposes as
     upnp:genre, with at:genreCode = count<<24 | g1<<16 | g2<<8 | g3.
+
+    The search is bounded by end (the next record's offset):
+    a record whose own padding holds no >=3-byte FF run (its
+    trailer has stray non-FF bytes in the padding) has no
+    readable genre — without the bound, the search would land
+    on the NEXT record's trailer and misattribute its genre.
     """
-    run = p.find(b"\xff\xff\xff", i)
+    run = p.find(b"\xff\xff\xff", i, end)
     if run < 0:
         return None
     pad = 0
     while run + pad < len(p) and p[run + pad] == 0xFF:
         pad += 1
+    if end is not None and run + pad + 4 > end:
+        return None
     if pad < 3 or p[run + pad:run + pad + 4] != b"\x01\x02\x01\x00":
         return None
     field = p[run + pad - 7:run + pad]
@@ -435,8 +568,7 @@ def main():
     recs = find_detail_records(p, svc)
     print(f"== detail records: {len(recs)} "
           f"(service {'0x%04x' % svc if svc else 'all'}) ==")
-    for start, dur, svc_id, ev, text, genre in recs[:a.limit]:
-        title_b, desc_b = split_title_desc(text)
+    for start, dur, svc_id, ev, title_b, desc_b, genre in recs[:a.limit]:
         print(f"  {fmt_time(start)} +{dur // 60:3}min "
               f"svc=0x{svc_id:04x} ev=0x{ev:04x} [{genre_name(genre)}]  "
               f"{decode_b24(title_b)}")
