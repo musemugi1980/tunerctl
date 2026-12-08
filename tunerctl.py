@@ -545,17 +545,39 @@ def cmd_discover(cli, a):
 def cmd_status(cli, a):
     dev = cli.dev
     out = {"device": dev.label, "location": dev.location}
+    errors = {}
+
+    def attempt(action, fn):
+        try:
+            return fn()
+        except TunerError as e:
+            errors[action] = str(e)
+            return None
+
     if dev.has_cds:
-        out["system_update_id"] = cli.soap(
-            SVC_CDS, "GetSystemUpdateID", {}).get("Id")
+        v = attempt("GetSystemUpdateID", lambda: cli.soap(
+            SVC_CDS, "GetSystemUpdateID", {}).get("Id"))
+        if v is not None:
+            out["system_update_id"] = v
     if dev.is_pixela_airtuner:
-        out["time"] = cli.soap(SVC_CTRL, "X_GetSystemTime", {}).get("Date")
-        out.update(cli.versatile())
-        out["logging_level"] = cli.soap(
-            SVC_CTRL, "X_GetLoggingLevel", {}).get("level")
-        out["last_content"] = cli.soap(
-            SVC_CTRL, "X_GetLastContent", {}).get("ObjectID")
+        v = attempt("X_GetSystemTime", lambda: cli.soap(
+            SVC_CTRL, "X_GetSystemTime", {}).get("Date"))
+        if v is not None:
+            out["time"] = v
+        v = attempt("X_GetStateVersatile", cli.versatile)
+        if v:
+            out.update(v)
+        v = attempt("X_GetLoggingLevel", lambda: cli.soap(
+            SVC_CTRL, "X_GetLoggingLevel", {}).get("level"))
+        if v is not None:
+            out["logging_level"] = v
+        v = attempt("X_GetLastContent", lambda: cli.soap(
+            SVC_CTRL, "X_GetLastContent", {}).get("ObjectID"))
+        if v is not None:
+            out["last_content"] = v
     if a.json:
+        if errors:
+            out["errors"] = errors
         print(json.dumps(out, ensure_ascii=False, indent=2))
     else:
         print(f"device: {out['device']}")
@@ -569,6 +591,8 @@ def cmd_status(cli, a):
         for k, label in labels.items():
             if k in out:
                 print(f"{label}: {out[k]}")
+        for action, msg in errors.items():
+            print(f"取得失敗: {action} ({msg})")
         if not dev.is_pixela_airtuner:
             print("(Pixela tuner service not offered: only basic status shown.)")
     return 0
