@@ -25,15 +25,17 @@ CLI ツール。特定の機種・IP に特化していない。
 | 機種 | ブランド | 備考 | 根拠 |
 |---|---|---|---|
 | PIX-BR310L | ピクセラ | | APK 内の機種名テーブル |
-| PIX-BR310W | ピクセラ | APK 内にファームウェア配布 URL (pix_br310w) あり | APK 内の機種名テーブル |
+| PIX-BR310W | ピクセラ | APK 内にファームウェア配布 URL (pix_br310w) あり | 実機確認済み (FW 1.0.1 r2) |
 | PIX-BR320 | ピクセラ | Windows 8 向け、2012-10 発売 | APK 内＋Web |
 | PIX-BR321 | ピクセラ | Android 向け、2012-12 発売 | APK 内＋Web |
 | PIX-BR310L-DV | ピクセラ | ネイティブライブラリにのみ登場 | ネイティブ lib のみ |
+| PIX-DT274-FW0 | 富士通 | = FMV-NTV1（ネットワークテレビチューナー）。地上/BS/CS 3波 | 実機確認済み (FW 1.0.11 r7) |
 | POE-BR100-YB1 | OEM | 製品型番は BMMPX1301 | APK 内の機種名テーブル＋ユーザー確認 (2026-12-04) |
 | POE-BR310L-SB1 | SoftBank SELECTION | = SB-TV06-WRIP。正式名称「SoftBank SELECTION エリアフリー録画対応デジタルTVチューナー Plus」 | 実機確認済み (FW 1.0.2 r1) |
 | POE-BR310L-SB2 | SoftBank SELECTION | | APK 内の機種名テーブル |
 
-実機で確認済みなのは POE-BR310L-SB1 のみ。その他は APK の解析結果で、
+実機で確認済みなのは POE-BR310L-SB1、PIX-BR310W、PIX-DT274-FW0。
+その他は APK の解析結果で、
 サービス構成が同じなら tunerctl でも動くはずだが未検証。
 
 ## 使い方
