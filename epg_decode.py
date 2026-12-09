@@ -46,6 +46,14 @@ Format (reverse-engineered 2026-12-06 from a real SB-TV06-WRIP):
     Cross-checked against the live DIDL: event 0x6721 on 0x0400 =
     2026-12-06 10:05 JST, 25 min, NHK総合「明日をまもるナビ」—
     title and description decode byte-exact against the DIDL.
+    Later days are stored as index-only records (the 22-byte
+    header alone: no "jpn" block, no text); they are skipped,
+    and the text search is bounded by the next record's head so
+    an index-only record cannot borrow a following record's
+    text. (An earlier version searched unbounded and attached
+    later titles to them — about 2,450 phantom records across
+    the five SB-TV06 captures; pointed out by the user
+    2026-12-10 from a cross-check against denpa.)
   * Text is an ARIB STD-B24 dialect, fully mapped:
       - GL byte pairs (0x21-0x7E) are JIS X 0208 (kanji etc.).
       - GR bytes (0xA1-0xFE) are single characters whose JIS X 0208
@@ -114,7 +122,14 @@ Format (reverse-engineered 2026-12-06 from a real SB-TV06-WRIP):
     the row simply persists until ESC } / ESC | / a group end.
     The record trailer is identified: a 7-byte field holding the
     ARIB genre slots (see genre_at), FF-filled, then 01 02 01 00.
-    The text decoder trims the genre bytes that trail the text.
+    On the fallback path only (lengths that do not fit), the
+    text decoder trims the genre bytes that trail the text;
+    length-exact texts are never trimmed (the trim would eat
+    real trailing characters — a doubled ！/？, an ＳＩＸ after ！).
+    Six JIS X 0208 cells (0x2141 wave dash, 0x2142, 0x215D,
+    0x2171, 0x2172, 0x224C) follow the WHATWG euc-jp index
+    rather than Python's euc_jp codec, so titles match
+    Mirakurun/EDCB sources character-for-character.
 
 Usage:
   python3 epg_decode.py probe_epg_body.bin [--out probe_epg_plain.bin]
@@ -182,6 +197,15 @@ def _gaiji_text(code):
 
 _TWO_BYTE_KINDS = ("kanji", "plane1", "plane2", "blank2")
 
+# JIS X 0208 cells where Python's euc_jp codec disagrees with
+# the WHATWG euc-jp index that browsers, Mirakurun and EDCB use
+# (wave dash, parallel, minus, cent, pound, not). Titles must
+# match those sources character-for-character when compared or
+# searched, so the kanji path returns the WHATWG characters.
+_EUCJP_OVERRIDES = {0x2141: "\uFF5E", 0x2142: "\u2225",
+                    0x215D: "\uFF0D", 0x2171: "\uFFE0",
+                    0x2172: "\uFFE1", 0x224C: "\uFFE2"}
+
 
 def _two_byte(code, kind):
     b1, b2 = code >> 8, code & 0xFF
@@ -195,6 +219,10 @@ def _two_byte(code, kind):
     if kind == "plane1":
         # JIS X 0213 plane 1: rows 1-84 are the X 0208
         # repertoire as remapped by X 0213 (EUC-JIS-2004).
+        # Python's codec still maps the override cells to the
+        # old code points, so they go through the same table.
+        if code in _EUCJP_OVERRIDES:
+            return _EUCJP_OVERRIDES[code]
         try:
             return bytes([b1 + 0x80, b2 + 0x80]).decode("euc_jis_2004")
         except Exception:
@@ -208,6 +236,8 @@ def _two_byte(code, kind):
             return "?"
     if kind != "kanji":
         return "?"
+    if code in _EUCJP_OVERRIDES:
+        return _EUCJP_OVERRIDES[code]
     try:
         return bytes([b1 + 0x80, b2 + 0x80]).decode("euc_jp")
     except Exception:
@@ -245,13 +275,20 @@ _C1_PARAMS = {0x8B: 1, 0x90: 1, 0x91: 1, 0x92: 1, 0x93: 1,
               0x94: 1, 0x97: 1, 0x98: 1, 0x9D: 2}
 
 
-def decode_b24(b):
+def decode_b24(b, trim_trailer=True):
     """Decode ARIB STD-B24 text (see module docstring).
 
     A faithful B24 state machine (four graphic sets, locking and
     single shifts, set designations), plus adaptations for this
     device's writer, which drops some shift bytes (documented in
     the module docstring).
+
+    trim_trailer applies the record-trailer trim at the end; it
+    is only legitimate for texts whose lengths did not fit their
+    record (the fallback path in find_detail_records), where
+    genre bytes can trail the text. On length-exact texts the
+    trim eats real characters (a doubled ！ or ？, a fullwidth
+    suffix after ！), so callers pass trim_trailer=False there.
     """
     g = ["kanji", "alnum", "hiragana", "katakana"]
     gl, gr = 0, 2
@@ -417,11 +454,12 @@ def decode_b24(b):
         run_len = 0
         i += 1
     s = "".join(out)
-    # Trim the record trailer (a few non-text bytes at the end):
-    # lone ASCII junk right after a Japanese character, or a stray
-    # fullwidth letter/digit right after 。 or ？.
-    s = re.sub(r"(?<=[^\x00-\x7f])[\!\"\'0-9]{1,3}$", "", s)
-    s = re.sub(r"(?<=[\u3002\uFF1F\uFF01])[\uFF01-\uFF5E]{1,3}$", "", s)
+    if trim_trailer:
+        # Trim the record trailer (a few non-text bytes at the
+        # end): lone ASCII junk right after a Japanese character,
+        # or a stray fullwidth letter/digit right after 。 or ？.
+        s = re.sub(r"(?<=[^\x00-\x7f])[\!\"\'0-9]{1,3}$", "", s)
+        s = re.sub(r"(?<=[\u3002\uFF1F\uFF01])[\uFF01-\uFF5E]{1,3}$", "", s)
     return s
 
 
@@ -487,7 +525,12 @@ def parse_ts_index(p):
 
 def find_detail_records(p, service=None):
     """Full detail records as (start, dur, svc, ev, title_bytes,
-    desc_bytes, genre) tuples, sorted by (service, start)."""
+    desc_bytes, genre, exact) tuples, sorted by (service, start).
+
+    exact is True when the record's title/description lengths
+    fit the record (the split is byte-exact); False marks the
+    fallback path, where trailing genre bytes may pollute the
+    text and the trailer trim applies."""
     recs = []
     start_at = p.find(b"\xcc" * 4)
     if start_at < 0:
@@ -508,10 +551,14 @@ def find_detail_records(p, service=None):
         end = p.find(b"\xff\xff\xff", i)
         if end < 0:
             continue
-        blob = p[i:end]
+        # Bound the record at the next record's head. The tuner
+        # also stores index-only records (the header alone, no
+        # text) for later days; an unbounded scan would let such
+        # a record borrow a following full record's text.
+        blob = p[i:min(end, bound)]
         j = blob.rfind(b"jpn\x00")
         if j < 0:
-            continue
+            continue  # index-only record: no text of its own
         # Text starts after jpn\0 + 3 zero bytes + the 2 length
         # bytes (title_len, desc_len). Some broadcasters' records
         # carry an extended header there: 40 03, then an 8-byte
@@ -529,9 +576,11 @@ def find_detail_records(p, service=None):
         title_len, desc_len = blob[t - 2], blob[t - 1]
         g = genre_at(p, i, bound)
         if t + title_len + desc_len <= len(blob):
+            exact = True
             text = blob[t:t + title_len + desc_len]
             title_b, desc_b = split_title_desc(text, title_len)
         else:
+            exact = False
             # Lengths do not fit (unmeasured shape): fall back to
             # the text up to the genre trailer / padding and the
             # separator split.
@@ -544,7 +593,7 @@ def find_detail_records(p, service=None):
                 if t <= fs < text_end:
                     text_end = fs
             title_b, desc_b = split_title_desc(blob[t:text_end])
-        recs.append((start, dur, svc, ev, title_b, desc_b, g))
+        recs.append((start, dur, svc, ev, title_b, desc_b, g, exact))
     recs.sort(key=lambda r: (r[2], r[0]))
     return recs
 
@@ -617,12 +666,14 @@ def main():
     recs = find_detail_records(p, svc)
     print(f"== detail records: {len(recs)} "
           f"(service {'0x%04x' % svc if svc else 'all'}) ==")
-    for start, dur, svc_id, ev, title_b, desc_b, genre in recs[:a.limit]:
+    for start, dur, svc_id, ev, title_b, desc_b, genre, exact \
+            in recs[:a.limit]:
         print(f"  {fmt_time(start)} +{dur // 60:3}min "
               f"svc=0x{svc_id:04x} ev=0x{ev:04x} [{genre_name(genre)}]  "
-              f"{decode_b24(title_b)}")
+              f"{decode_b24(title_b, trim_trailer=not exact)}")
         if desc_b:
-            print(f"      {decode_b24(desc_b)[:90]}")
+            print(f"      "
+                  f"{decode_b24(desc_b, trim_trailer=not exact)[:90]}")
     return 0
 
 
