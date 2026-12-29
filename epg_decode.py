@@ -23,8 +23,10 @@ Format (reverse-engineered 2026-12-06 from a real SB-TV06-WRIP):
        (service,event) x N, u8 video_component_type (0xb3 = 179),
        ... descriptor-like blocks with "jpn" language tags ...,
        title + description text, 0xff padding}
-    The text starts 9 bytes after the last "jpn\\0" in the record
-    (jpn\\0 itself, 3 zero bytes, and 2 unidentified bytes precede it).
+    The text starts 9 bytes after the last language tag in the
+    record ("jpn\\0", or a later "eng\\0" / "kor\\0" block on
+    bilingual records; the tag itself, 3 zero bytes, and 2
+    unidentified bytes precede it).
     Some broadcasters (e.g. NTV) insert an extended header after the
     3 zero bytes instead: 40 03, then 01 00 00 00 00 00 00 00, then
     the 2 bytes before the text — the text starts at +19 there.
@@ -556,10 +558,19 @@ def find_detail_records(p, service=None):
         # text) for later days; an unbounded scan would let such
         # a record borrow a following full record's text.
         blob = p[i:min(end, bound)]
-        j = blob.rfind(b"jpn\x00")
+        # The text follows the LAST language block in the record.
+        # Bilingual records carry a second block ('eng' or 'kor')
+        # after the 'jpn' one; anchoring on 'jpn' alone reads the
+        # length bytes out of that second block's header and the
+        # record decodes to a single stray kanji (measured on
+        # TOKYO MX and on TV Tokyo's Korean-drama records,
+        # 2026-12-29).
+        j = -1
+        for tag in (b"jpn\x00", b"eng\x00", b"kor\x00"):
+            j = max(j, blob.rfind(tag))
         if j < 0:
             continue  # index-only record: no text of its own
-        # Text starts after jpn\0 + 3 zero bytes + the 2 length
+        # Text starts after the language tag + 3 zero bytes + the 2 length
         # bytes (title_len, desc_len). Some broadcasters' records
         # carry an extended header there: 40 03, then an 8-byte
         # per-record field, then the 2 length bytes — the text
